@@ -110,7 +110,9 @@ install() {
 
     mkdir -p "$ROOT"
     tmp=$(mktemp -d "$ROOT/.download.XXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
+    # Expanded now, not at exit: $tmp is local to this function and gone
+    # (unbound, under set -u) by the time the EXIT trap fires.
+    trap "rm -rf '$tmp'" EXIT
     for name in "$ASSET" install.sh writer-runner@.service SHA256SUMS; do
         id=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .id' <<< "$release")
         [ -n "$id" ] || die "release $tag has no $name"
