@@ -70,6 +70,8 @@ enum Outcome {
 enum StageError {
     Refused(String),
     Failed(&'static str, String),
+    /// The draft was reset, cancelled or rerun while this stage ran (db::Lost).
+    Lost,
 }
 
 impl From<CallError> for StageError {
@@ -83,9 +85,16 @@ impl From<CallError> for StageError {
 
 impl From<anyhow::Error> for StageError {
     fn from(e: anyhow::Error) -> Self {
+        if lost(&e) {
+            return StageError::Lost;
+        }
         let class = if e.downcast_ref::<sqlx::Error>().is_some() { "QueryException" } else { "RuntimeException" };
         StageError::Failed(class, format!("{e:#}"))
     }
+}
+
+fn lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<db::Lost>().is_some()
 }
 
 fn service(msg: &str) -> StageError {
@@ -173,7 +182,7 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
                 Some("cancelled") => {
                     if still_running(ctx, draft_id, stage).await? {
                         db::activity(&ctx.db, draft_id, stage, "failed", None, Some("The run was cancelled."), None).await;
-                        attention(ctx, draft_id, "error", Some("The run was cancelled.")).await?;
+                        unless_lost(attention(ctx, draft_id, stage, "error", Some("The run was cancelled.")).await)?;
                         db::item_stage_done(&ctx.db, run, draft_id, stage, 0, None, 0, Some(("cancelled", None))).await?;
                     }
                     return Ok(None);
@@ -212,18 +221,20 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
     let limited = usage.rate_limited.load(Ordering::Relaxed);
 
     let (next, end): (Option<i64>, Option<(&str, Option<String>)>) = match result {
-        Ok(Outcome::Advance) => {
-            // Inside run() in PHP, so before this stage's "done".
-            let next = advance(ctx, &draft, stage, single).await?;
-            (next, if next.is_none() { Some(("waiting", None)) } else { None })
-        }
+        // Inside run() in PHP, so before this stage's "done".
+        Ok(Outcome::Advance) => match advance(ctx, &draft, stage, single).await {
+            Ok(next) => (next, if next.is_none() { Some(("waiting", None)) } else { None }),
+            Err(e) if lost(&e) => return dropped(ctx, run_id, draft_id, stage, ms, tokens, limited, live).await,
+            Err(e) => return Err(e),
+        },
         Ok(Outcome::End(status)) => (None, Some((status, None))),
+        Err(StageError::Lost) => return dropped(ctx, run_id, draft_id, stage, ms, tokens, limited, live).await,
         Err(StageError::Refused(msg)) => {
             db::activity(&ctx.db, draft_id, stage, "failed", Some(ms), Some(&format!("Refused: {msg}")), tokens.clone()).await;
             live.flush();
             live.log("Failed: refused");
             live.close().await;
-            attention(ctx, draft_id, "refused", Some(&msg)).await?;
+            unless_lost(attention(ctx, draft_id, stage, "refused", Some(&msg)).await)?;
             finish_item(ctx, run_id, draft_id, stage, ms, tokens, limited, Some(("attention", Some(msg)))).await;
             return Ok(None);
         }
@@ -233,7 +244,7 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
             live.flush();
             live.log(format!("Failed: {msg}"));
             live.close().await;
-            attention(ctx, draft_id, "error", Some(&msg)).await?;
+            unless_lost(attention(ctx, draft_id, stage, "error", Some(&msg)).await)?;
             finish_item(ctx, run_id, draft_id, stage, ms, tokens, limited, Some(("failed", Some(msg)))).await;
             return Ok(None);
         }
@@ -244,6 +255,31 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
     live.close().await;
     finish_item(ctx, run_id, draft_id, stage, ms, tokens, limited, end.map(|(s, e)| (s, e))).await;
     Ok(next)
+}
+
+/// The stage finished, but the draft was reset, cancelled or rerun while it
+/// ran (db::Lost): its result is not saved and the draft is left as that
+/// action put it. The calls were made and paid for, so the time and tokens
+/// still go to the activity log and the run's item.
+#[allow(clippy::too_many_arguments)]
+async fn dropped(ctx: &Ctx, run_id: Option<i64>, draft_id: i64, stage: i64, ms: i64, tokens: Option<Value>, limited: u32, live: Live) -> anyhow::Result<Option<i64>> {
+    const MSG: &str = "The draft was reset or restarted while this stage ran; its result was not saved.";
+    tracing::info!(draft = draft_id, stage, "draft taken while the stage ran: result dropped");
+    db::activity(&ctx.db, draft_id, stage, "note", Some(ms), Some(MSG), tokens.clone()).await;
+    live.flush();
+    live.log("Stopped: the draft was reset");
+    live.close().await;
+    finish_item(ctx, run_id, draft_id, stage, ms, tokens, limited, Some(("cancelled", Some(MSG.to_string())))).await;
+    Ok(None)
+}
+
+/// A failure's own write finding the draft already gone: the failure is
+/// logged, and there is nothing left to mark.
+fn unless_lost(r: anyhow::Result<()>) -> anyhow::Result<()> {
+    match r {
+        Err(e) if !lost(&e) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,9 +296,9 @@ async fn still_running(ctx: &Ctx, draft_id: i64, stage: i64) -> anyhow::Result<b
 }
 
 /// `PipelineStep::attention`.
-async fn attention(ctx: &Ctx, draft_id: i64, reason: &str, error: Option<&str>) -> anyhow::Result<()> {
+async fn attention(ctx: &Ctx, draft_id: i64, stage: i64, reason: &str, error: Option<&str>) -> anyhow::Result<()> {
     let error = error.filter(|e| !e.is_empty()).map(|e| Value::String(php::mb_prefix(e, 1000))).unwrap_or(Value::Null);
-    db::update_draft(&ctx.db, draft_id, &[("status", json!("attention")), ("attention_reason", json!(reason)), ("error", error), ("stage_running", Value::Null)]).await
+    db::update_draft(&ctx.db, draft_id, stage, &[("status", json!("attention")), ("attention_reason", json!(reason)), ("error", error), ("stage_running", Value::Null)]).await
 }
 
 /// `Pipeline::advance` + `dispatchStep` for the next stage: claimed here and
@@ -270,11 +306,11 @@ async fn attention(ctx: &Ctx, draft_id: i64, reason: &str, error: Option<&str>) 
 async fn advance(ctx: &Ctx, draft: &Draft, stage: i64, single: bool) -> anyhow::Result<Option<i64>> {
     if draft.mode == "auto" && stage < 3 && !single {
         let next = stage + 1;
-        db::update_draft(&ctx.db, draft.id, &[("stage_running", json!(next)), ("step", json!(next))]).await?;
+        db::update_draft(&ctx.db, draft.id, stage, &[("stage_running", json!(next)), ("step", json!(next))]).await?;
         db::activity(&ctx.db, draft.id, next, "queued", None, None, None).await;
         return Ok(Some(next));
     }
-    db::update_draft(&ctx.db, draft.id, &[("status", json!("waiting")), ("stage_running", Value::Null)]).await?;
+    db::update_draft(&ctx.db, draft.id, stage, &[("status", json!("waiting")), ("stage_running", Value::Null)]).await?;
     Ok(None)
 }
 
@@ -339,10 +375,10 @@ async fn research(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &S
         Err(e) => {
             let msg = e.to_string();
             tracing::warn!(game = draft.game_id, error = %msg, "research failed");
-            db::update_draft(&ctx.db, draft.id, &[("research", json!({"error": php::mb_prefix(&msg, 500)})), ("step", json!(0))]).await?;
+            db::update_draft(&ctx.db, draft.id, 0, &[("research", json!({"error": php::mb_prefix(&msg, 500)})), ("step", json!(0))]).await?;
             db::activity(&ctx.db, draft.id, 0, "note", None, Some(&format!("Research failed, carrying on without it: {msg}")), None).await;
             // The prompt was sent even though the call failed.
-            db::stamp_prompts(&ctx.db, draft.id, &[("research", s.prompt_version("research"), &research_model(&s))]).await?;
+            db::stamp_prompts(&ctx.db, draft.id, 0, &[("research", s.prompt_version("research"), &research_model(&s))]).await?;
             return Ok(Outcome::Advance);
         }
     };
@@ -350,6 +386,7 @@ async fn research(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &S
     db::update_draft(
         &ctx.db,
         draft.id,
+        0,
         &[
             ("research", research.research),
             ("primary_tag_id", research.primary_id.map(Value::from).unwrap_or(Value::Null)),
@@ -359,7 +396,7 @@ async fn research(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &S
         ],
     )
     .await?;
-    db::stamp_prompts(&ctx.db, draft.id, &[("research", s.prompt_version("research"), &research_model(&s))]).await?;
+    db::stamp_prompts(&ctx.db, draft.id, 0, &[("research", s.prompt_version("research"), &research_model(&s))]).await?;
     Ok(Outcome::Advance)
 }
 
@@ -539,6 +576,7 @@ async fn write(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &Stag
     db::update_draft(
         &ctx.db,
         draft.id,
+        1,
         &[
             ("text_step1", json!(txt)),
             ("meta_title", json!(meta::title(&game.name, primary.as_deref(), title_max))),
@@ -553,7 +591,7 @@ async fn write(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &Stag
         ],
     )
     .await?;
-    db::stamp_prompts(&ctx.db, draft.id, &[("main", s.prompt_version("main"), &s.string("model"))]).await?;
+    db::stamp_prompts(&ctx.db, draft.id, 1, &[("main", s.prompt_version("main"), &s.string("model"))]).await?;
     Ok(Outcome::Advance)
 }
 
@@ -651,7 +689,7 @@ async fn humanize(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &S
     live.put(txt.clone());
     let (ai, classes) = ai_score(ctx, draft.id, 2, &txt, usage).await?;
     live.log(format!("AI %: {ai}"));
-    db::update_draft(&ctx.db, draft.id, &[("text_step2", json!(txt)), ("ai_step2", json!(ai)), ("ai_classes_step2", classes), ("step", json!(2))]).await?;
+    db::update_draft(&ctx.db, draft.id, 2, &[("text_step2", json!(txt)), ("ai_step2", json!(ai)), ("ai_classes_step2", classes), ("step", json!(2))]).await?;
     Ok(Outcome::Advance)
 }
 
@@ -730,6 +768,7 @@ async fn proofread(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &
     db::update_draft(
         &ctx.db,
         draft.id,
+        3,
         &[
             ("text_step3", json!(final_text)),
             ("final_text", json!(final_text)),
@@ -748,20 +787,20 @@ async fn proofread(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &
         score(data.get("rating").unwrap_or(&Value::Null))?
     };
     let (ai, classes) = ai_score(ctx, draft.id, 3, &final_text, usage).await?;
-    db::update_draft(&ctx.db, draft.id, &[("rating_3", json!(rating)), ("ai_after", json!(ai)), ("ai_classes_after", classes)]).await?;
+    db::update_draft(&ctx.db, draft.id, 3, &[("rating_3", json!(rating)), ("ai_after", json!(ai)), ("ai_classes_after", classes)]).await?;
     live.log(format!("AI %: {ai}"));
     let model = s.string("model");
-    db::stamp_prompts(&ctx.db, draft.id, &[("main", s.prompt_version("main"), &model), ("rating", s.prompt_version("rating"), &model)]).await?;
+    db::stamp_prompts(&ctx.db, draft.id, 3, &[("main", s.prompt_version("main"), &model), ("rating", s.prompt_version("rating"), &model)]).await?;
 
     if ai > s.int("target_ai", 20) {
-        attention(ctx, draft.id, "high_ai", None).await?;
+        attention(ctx, draft.id, 3, "high_ai", None).await?;
         return Ok(Outcome::End("attention"));
     }
     if !draft.meta_unique {
-        attention(ctx, draft.id, "meta", Some("The meta description failed its length or uniqueness check. Edit it, then approve.")).await?;
+        attention(ctx, draft.id, 3, "meta", Some("The meta description failed its length or uniqueness check. Edit it, then approve.")).await?;
         return Ok(Outcome::End("attention"));
     }
-    db::update_draft(&ctx.db, draft.id, &[("status", json!("ready")), ("stage_running", Value::Null)]).await?;
+    db::update_draft(&ctx.db, draft.id, 3, &[("status", json!("ready")), ("stage_running", Value::Null)]).await?;
     // Auto approve runs in Laravel (description-writer:auto-approve), which
     // owns ApproveDraft.
     Ok(Outcome::End("ready"))

@@ -149,9 +149,36 @@ const WRITABLE: &[&str] = &[
     "original_text", "primary_tag", "banned_hits", "fixes", "sentences_rewritten",
 ];
 
-/// `$draft->update([...])`. Arrays and objects are stored as JSON (the
-/// `array` cast); the status change stamps finished_at as `booted()` does.
-pub async fn update_draft(db: &Pool, id: i64, fields: &[(&str, Value)]) -> Result<()> {
+/// The draft stopped being Running on the stage that tried to write it: reset
+/// (Pipeline::resetStuck, or by hand), cancelled or rerun while the stage's
+/// calls were under way. Typed, so the pipeline can tell it from a failure
+/// and drop the stage's result instead of marking the draft failed.
+#[derive(Debug)]
+pub struct Lost {
+    pub draft_id: i64,
+    pub stage: i64,
+}
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "draft {} is no longer running stage {}", self.draft_id, self.stage)
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// The ownership test every stage write carries. The start of a stage checks
+/// it once (pipeline::run_one), but a stage runs for up to minutes: without it
+/// in each write, a draft reset meanwhile was overwritten by the stage's text
+/// and its next-stage claim, and sat Waiting with a stage still marked running
+/// (dev, drafts 170 and 177, 2026-12-20).
+const OWNED: &str = " WHERE id = ? AND status = 'running' AND stage_running = ?";
+
+/// `$draft->update([...])` by the stage that owns the draft: Err(Lost) and
+/// nothing written once the draft is no longer Running on `stage`. Arrays and
+/// objects are stored as JSON (the `array` cast); the status change stamps
+/// finished_at as `booted()` does.
+pub async fn update_draft(db: &Pool, id: i64, stage: i64, fields: &[(&str, Value)]) -> Result<()> {
     let mut sql = String::from("UPDATE description_drafts SET ");
     let now = now_sql();
     let status = fields.iter().find(|(k, _)| *k == "status").and_then(|(_, v)| v.as_str());
@@ -169,7 +196,7 @@ pub async fn update_draft(db: &Pool, id: i64, fields: &[(&str, Value)]) -> Resul
     }
     sets.push("updated_at = ?".into());
     sql.push_str(&sets.join(", "));
-    sql.push_str(" WHERE id = ?");
+    sql.push_str(OWNED);
 
     // Audited: the column names are checked against WRITABLE above, every value is bound.
     let mut q = sqlx::query::<MySql>(AssertSqlSafe(sql));
@@ -181,8 +208,24 @@ pub async fn update_draft(db: &Pool, id: i64, fields: &[(&str, Value)]) -> Resul
     for (_, v) in fields {
         q = bind_value(q, v);
     }
-    q.bind(now).bind(id).execute(db).await?;
+    let changed = q.bind(now).bind(id).bind(stage).execute(db).await?.rows_affected();
+    // 0 is also what MySQL reports for a row matched but left as it was (no
+    // CLIENT_FOUND_ROWS), possible when updated_at lands in the same second:
+    // only a draft that no longer matches is lost.
+    if changed == 0 && !owns(db, id, stage).await? {
+        return Err(Lost { draft_id: id, stage }.into());
+    }
     Ok(())
+}
+
+/// Whether the draft is still Running on `stage`.
+pub async fn owns(db: &Pool, id: i64, stage: i64) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM description_drafts WHERE id = ? AND status = 'running' AND stage_running = ?")
+        .bind(id)
+        .bind(stage)
+        .fetch_one(db)
+        .await?;
+    Ok(n > 0)
 }
 
 fn bind_value<'q>(q: sqlx::query::Query<'q, MySql, sqlx::mysql::MySqlArguments>, v: &Value) -> sqlx::query::Query<'q, MySql, sqlx::mysql::MySqlArguments> {
@@ -247,18 +290,24 @@ async fn append_activity(db: &Pool, draft_id: i64, entry: Value) -> Result<()> {
 }
 
 /// `Prompts::stamp`: the version of each prompt key the stage sent.
-pub async fn stamp_prompts(db: &Pool, draft_id: i64, stamps: &[(&str, i64, &str)]) -> Result<()> {
+pub async fn stamp_prompts(db: &Pool, draft_id: i64, stage: i64, stamps: &[(&str, i64, &str)]) -> Result<()> {
     // `Prompts::stamp`: each (key, version, model) merges into prompt_versions
     // and models, read under the row lock so two stages never drop each
     // other's keys. models says which OpenAI model wrote each part
     // (spec/description-writer.md "Models").
     let mut tx = db.begin().await?;
-    let row = sqlx::query("SELECT prompt_versions, models FROM description_drafts WHERE id = ? FOR UPDATE")
+    // Owned, as update_draft: a reset clears the stamps of the stages it
+    // undid (invalidateAfter), and a late stamp would put one back.
+    let row = sqlx::query(AssertSqlSafe(format!("SELECT prompt_versions, models FROM description_drafts{OWNED} FOR UPDATE")))
         .bind(draft_id)
+        .bind(stage)
         .fetch_optional(&mut *tx)
         .await?;
-    let decode = |col: &str| match row.as_ref().map(|r| json_col(r, col)) {
-        Some(Value::Object(m)) => m,
+    let Some(row) = row else {
+        return Err(Lost { draft_id, stage }.into());
+    };
+    let decode = |col: &str| match json_col(&row, col) {
+        Value::Object(m) => m,
         _ => Map::new(),
     };
     let mut versions = decode("prompt_versions");
