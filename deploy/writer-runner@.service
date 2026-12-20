@@ -1,0 +1,24 @@
+# One instance per site, as a systemd *user* service (the host allows them:
+# Linger=yes). %i is the site's folder under ~/domains:
+#   systemctl --user enable --now writer-runner@dev.bestfreesexgames.com
+#   tail -f ~/writer-runner/dev.bestfreesexgames.com.log
+# Not journalctl: this account cannot read the journal ("insufficient
+# permissions"), and systemd 239 (Rocky 8) has no StandardOutput=append:.
+[Unit]
+Description=writer-runner for %i
+After=network-online.target
+
+[Service]
+# exec: SIGTERM reaches the runner itself, not the shell.
+ExecStart=/bin/sh -c 'exec %h/writer-runner/current/writer-runner --site %h/domains/%i >> %h/writer-runner/%i.log 2>&1'
+Restart=always
+RestartSec=5
+# ~30-60 MB expected at 100 drafts in flight; the cap is a guard on a box with no swap.
+MemoryMax=256M
+KillSignal=SIGTERM
+# SIGTERM finishes the stages in flight; research may take openai.research_timeout (420 s).
+TimeoutStopSec=480
+Environment=RUST_LOG=info,sqlx=warn
+
+[Install]
+WantedBy=default.target

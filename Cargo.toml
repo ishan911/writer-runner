@@ -1,0 +1,31 @@
+[package]
+name = "writer-runner"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+base64 = "0.23.1"
+chrono = { version = "0.4.46", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive"] }
+fancy-regex = "0.21.0"
+futures = "0.3.34"
+hex = "0.4.3"
+hmac = "0.13.0"
+html-escape = "0.3.1"
+rand = "0.10.5"
+redis = { version = "1.8.5", features = ["tokio-comp", "connection-manager"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "http2"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "json", "macros"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+wiremock = "0.6.5"
