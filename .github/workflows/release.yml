@@ -57,7 +57,8 @@ jobs:
       - name: Smoke test
         run: |
           bin=target/alpine/$TARGET/release/writer-runner
-          file "$bin" | grep -q 'statically linked' || { file "$bin"; echo "::error::not a static binary"; exit 1; }
+          # musl builds come out as static-pie; either form has no glibc to clash with Rocky 8's.
+          file "$bin" | grep -Eq 'static(-pie)? linked|statically linked' || { file "$bin"; echo "::error::not a static binary"; exit 1; }
           "$bin" --version
 
       - name: Package
