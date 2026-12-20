@@ -18,7 +18,8 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |
 | `src/redis.rs` | command queue, heartbeat, LiveBuffer, ResultCache |
 | `src/php.rs` | PHP functions whose exact output reaches a prompt (`json_encode`, `strip_tags`, …) |
-| `deploy/` | the systemd user unit |
+| `deploy/` | the systemd user unit and `install.sh`, which installs a release on the server |
+| `.github/workflows/release.yml` | tests every push; a `v*` tag builds the static binary and publishes a release |
 
 ## Run
 
@@ -31,13 +32,47 @@ cargo run -- --site … --once 123 --stage 1 [--claim]           # one stage, th
 It reads `<site>/storage/app/private/writer-runner/config.json`, written by
 `php artisan description-writer:export-config` (run on every deploy). Nothing reads `.env`.
 
-## Deploy (per site)
+## Release
 
-1. Build a Linux binary (`x86_64-unknown-linux-musl`, static: the host is glibc 2.28).
-2. Upload to `~/writer-runner/<version>/`, point `~/writer-runner/current` at it.
-3. `cp deploy/writer-runner@.service ~/.config/systemd/user/` once, then
-   `systemctl --user daemon-reload && systemctl --user restart writer-runner@<site>`.
-4. In Content Writer settings, switch **Engine** to Rust (refused while there is no heartbeat).
+1. Bump `version` in `Cargo.toml` (the tag must match it, or the workflow fails) and commit.
+2. `git tag v0.1.1 && git push origin main v0.1.1`. The workflow tests, builds the static
+   `x86_64-unknown-linux-musl` binary in `rust:alpine` (the host is glibc 2.28, so nothing
+   dynamically linked) and publishes the binary, `install.sh`, the unit and `SHA256SUMS`.
+
+## Deploy
+
+On the server, as the site account:
+
+```bash
+~/writer-runner/install.sh v0.1.1     # or: latest
+~/writer-runner/install.sh --status
+~/writer-runner/install.sh --rollback # the version before
+```
+
+It downloads and checks the release, puts it in `~/writer-runner/<version>/`, flips the `current`
+symlink (the old one becomes `previous`), updates the unit if it changed, and restarts every
+enabled `writer-runner@<site>`. A restart waits for the stages in flight (up to 8 min). It keeps
+the last 3 versions.
+
+**Laravel first.** When a release writes a column a migration adds, run the site's
+`git pull && scripts/deploy.sh` before `install.sh`, or every stage fails on the unknown column.
+
+**Once per server:**
+
+1. A fine-grained GitHub token, repository `ishan911/writer-runner` only, permission
+   Contents: read, in `~/writer-runner/.token` (`chmod 600`). The repo is private.
+2. The script itself, the first time:
+   ```bash
+   curl -fsSL -H "Authorization: Bearer $(cat ~/writer-runner/.token)" \
+     -H "Accept: application/vnd.github.raw" -o ~/writer-runner/install.sh \
+     https://api.github.com/repos/ishan911/writer-runner/contents/deploy/install.sh
+   chmod 700 ~/writer-runner/install.sh
+   ```
+   After that each install replaces it with the release's copy.
+
+**Once per site:** `systemctl --user enable --now writer-runner@<site>` (after the first
+install, which puts the unit in place), then in Content Writer settings switch **Engine** to
+Rust (refused while there is no heartbeat). Logs: `~/writer-runner/<site>.log`.
 
 ## Rules
 

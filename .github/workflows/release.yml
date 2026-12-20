@@ -1,0 +1,75 @@
+# Tests on every push; on a v* tag also builds the static Linux binary and
+# publishes it as a GitHub Release, which the server's deploy/install.sh pulls.
+#
+# The build runs in rust:alpine through `docker run`, not a container job:
+# Alpine's native musl makes a static binary (the server is Rocky 8, glibc
+# 2.28, too old for a binary linked on today's Ubuntu), and aws-lc (rustls)
+# builds there with cmake + clang, as the binary on dev was built. JS actions
+# stay on the host, where they need no musl node.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: write # gh release create
+
+env:
+  TARGET: x86_64-unknown-linux-musl
+  ASSET: writer-runner-x86_64-unknown-linux-musl
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The tag names the release and the binary reports Cargo's version
+      # (heartbeat, --version, install.sh's check): they must agree.
+      - name: Tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$cargo_version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $cargo_version"; exit 1; }
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-registry
+            target/alpine
+          key: alpine-${{ hashFiles('Cargo.lock') }}
+          restore-keys: alpine-
+
+      - name: Test and build (rust:alpine)
+        run: |
+          docker run --rm -v "$PWD":/src -w /src \
+            -v "$PWD/.cargo-registry":/usr/local/cargo/registry \
+            -e CARGO_TARGET_DIR=/src/target/alpine \
+            rust:1-alpine sh -euc '
+              apk add --no-cache musl-dev cmake make perl clang g++ >/dev/null
+              cargo test --locked
+              cargo build --release --locked --target '"$TARGET"'
+              chown -R '"$(id -u):$(id -g)"' /src/target /src/.cargo-registry'
+
+      - name: Smoke test
+        run: |
+          bin=target/alpine/$TARGET/release/writer-runner
+          file "$bin" | grep -q 'statically linked' || { file "$bin"; echo "::error::not a static binary"; exit 1; }
+          "$bin" --version
+
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir dist
+          cp target/alpine/$TARGET/release/writer-runner dist/$ASSET
+          cp deploy/install.sh deploy/writer-runner@.service dist/
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
