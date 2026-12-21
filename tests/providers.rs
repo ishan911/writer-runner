@@ -213,3 +213,22 @@ async fn phrasly_reads_text_and_reports_its_own_error() {
     assert_eq!(p.humanize("text", "balanced", &usage).await.unwrap(), "Humanized.");
     assert_eq!(p.humanize("text", "balanced", &usage).await.unwrap_err().to_string(), "Phrasly error 422: too short");
 }
+
+#[tokio::test]
+async fn research_cut_off_by_the_token_limit_is_tried_again_and_nothing_else_is() {
+    let server = MockServer::start().await;
+    let cut = |code: &str| sse(&[json!({"type": "error", "error": {"code": code, "message": "Limit 4000000"}})]);
+    let done = json!({"type": "response.completed", "response": {"output": [{"content": [{"type": "output_text", "text": "{\"found\": true}"}]}]}});
+    let post = || Mock::given(method("POST")).and(path("/responses"));
+    post().respond_with(cut("rate_limit_exceeded")).up_to_n_times(2).mount(&server).await;
+    post().respond_with(sse(&[done])).up_to_n_times(1).mount(&server).await;
+    post().respond_with(cut("server_error")).mount(&server).await;
+
+    let (ai, usage) = (openai(&server), StageUsage::default());
+    assert!(ai.research("m", "s", "u", &usage, |_| ()).await.is_ok());
+    assert_eq!(usage.rate_limited.load(Ordering::Relaxed), 2);
+    // It may have been billed, and may fail the same way again.
+    let e = ai.research("m", "s", "u", &usage, |_| ()).await.unwrap_err();
+    assert_eq!(e.to_string(), "OpenAI research failed: server_error: Limit 4000000");
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}

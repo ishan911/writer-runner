@@ -182,3 +182,24 @@ async fn a_stopped_run_lets_its_waiting_games_go_at_once() {
     first.await.unwrap();
     assert_eq!(calls(&phrasly).await, 1);
 }
+
+#[tokio::test]
+async fn a_game_waiting_for_research_keeps_no_slot_and_hears_stop() {
+    let Some((ctx, phrasly)) = setup("wr_research").await else { return };
+    let busy = ctx.caps.research.clone().acquire_many_owned(ctx.caps.research.available_permits() as u32).await.unwrap();
+    run_of(&ctx, 1, &[1, 2]).await;
+    sqlx::query("UPDATE description_drafts SET stage_running = 0 WHERE id = 1").execute(&ctx.db).await.unwrap();
+    let c = ctx.clone();
+    let waiting = tokio::spawn(async move { pipeline::run(&c, 1, 0, false, Some(1), false).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // The only slot goes to a text that is further on.
+    start(&ctx, 1, 2).await.unwrap();
+    assert_eq!((calls(&phrasly).await, waiting.is_finished()), (1, false));
+
+    db::set_run_status(&ctx.db, 1, "cancelled").await.unwrap();
+    ctx.stops.send_replace(());
+    waiting.await.unwrap();
+    assert_eq!(draft(&ctx, 1).await, ("waiting".into(), "".into()));
+    drop(busy);
+}

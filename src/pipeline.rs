@@ -47,6 +47,10 @@ pub struct Ctx {
 pub struct Caps {
     pub stages: Arc<Semaphore>,
     pub openai: Semaphore,
+    /// Web searches, stage 0's and "Research deeper"'s, within openai's. Far
+    /// fewer: each uses some 350,000 of the tokens allowed per minute, as every
+    /// search in it sends all of it again (measured 2026-12-21).
+    pub research: Arc<Semaphore>,
     /// "Research deeper", within openai's.
     pub tags: Semaphore,
     pub phrasly: Semaphore,
@@ -59,6 +63,7 @@ impl Caps {
         Self {
             stages: Arc::new(Semaphore::new(cap("stages", 50))),
             openai: Semaphore::new(cap("openai", 50)),
+            research: Arc::new(Semaphore::new(cap("research", 8))),
             tags: Semaphore::new(cap("tags", 8)),
             phrasly: Semaphore::new(cap("phrasly", 10)),
             detector: Semaphore::new(cap("detector", 10)),
@@ -189,9 +194,15 @@ pub async fn run(ctx: &Ctx, draft_id: i64, mut stage: i64, mut fresh: bool, run_
 /// one, and a run stopped meanwhile used to go on and pay for one stage of
 /// every draft still waiting (found 2026-12-21, before any button could stop
 /// a run).
-async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSemaphorePermit>> {
-    let stages = ctx.caps.stages.clone();
-    let Some(run) = run_id else { return Ok(Some(stages.acquire_owned().await?)) };
+///
+/// Research waits for its own turn here too, before it takes a slot, so waiting
+/// neither keeps a slot from the writing stages nor counts as research time.
+async fn slot(ctx: &Ctx, run_id: Option<i64>, stage: i64) -> anyhow::Result<Option<Slot>> {
+    let take = async || -> anyhow::Result<Slot> {
+        let research = if stage == 0 { Some(ctx.caps.research.clone().acquire_owned().await?) } else { None };
+        Ok((ctx.caps.stages.clone().acquire_owned().await?, research))
+    };
+    let Some(run) = run_id else { return Ok(Some(take().await?)) };
     // Before the first read of the status, so a stop in between is not missed.
     let mut stopped = ctx.stops.subscribe();
     loop {
@@ -204,7 +215,7 @@ async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSema
             _ => {}
         }
         let permit = tokio::select! {
-            p = stages.clone().acquire_owned() => p?,
+            p = take() => p?,
             _ = stopped.changed() => continue,
         };
         // Paused or cancelled while it waited: the slot goes back (dropped)
@@ -215,12 +226,14 @@ async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSema
     }
 }
 
+type Slot = (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>);
+
 /// `error` of a draft its run was stopped under; the page's label looks for it.
 pub const CANCELLED: &str = "The run was cancelled.";
 
 /// One stage. Ok(Some(next)) when the chain goes on.
 async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Option<i64>, single: bool) -> anyhow::Result<Option<i64>> {
-    let Some(_permit) = slot(ctx, run_id).await? else {
+    let Some(_permit) = slot(ctx, run_id, stage).await? else {
         // The run was cancelled: the draft ends here, with no call made.
         if let Some(run) = run_id
             && still_running(ctx, draft_id, stage).await?

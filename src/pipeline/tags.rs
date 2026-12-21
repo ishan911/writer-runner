@@ -39,6 +39,7 @@ pub async fn run(ctx: &Ctx, draft_id: i64) {
 /// waited, or a restart repeats a search that was reported.
 async fn look(ctx: &Ctx, draft_id: i64) -> anyhow::Result<Option<Value>> {
     let _turn = ctx.caps.tags.acquire().await?;
+    let _research = ctx.caps.research.acquire().await?;
     let _call = ctx.caps.openai.acquire().await?;
     let Some(d) = db::tag_search(&ctx.db, draft_id).await? else { return Ok(None) };
 

@@ -78,25 +78,22 @@ pub struct Batch {
 const USUAL: [i64; 4] = [75_000, 10_000, 5_000, 12_000];
 
 /// Time to the end. `games` are those not finished: the stage each is at and
-/// how long it has been in it. Three limits, whichever is the slowest: all the
-/// work over the slots there are, Phrasly's own lower cap, and the longest
-/// single game.
-pub fn time_left(games: &[(usize, i64)], typical: [i64; 4], slots: i64, phrasly: i64) -> i64 {
-    let (mut work, mut longest, mut humanise) = (0, 0, 0);
+/// how long it has been in it. The slowest of: all the work over the slots there
+/// are, the lower caps of research and Phrasly, and the longest single game.
+pub fn time_left(games: &[(usize, i64)], typical: [i64; 4], slots: i64, research: i64, phrasly: i64) -> i64 {
+    let (mut work, mut longest, mut each) = (0, 0, [0; 4]);
     for &(stage, spent) in games {
         let mut own = 0;
         for (s, usual) in typical.iter().enumerate().skip(stage) {
             // A slow stage counts as nearly done, never as done.
             let ms = if s == stage { (usual - spent.max(0)).max(usual / 20) } else { *usual };
             own += ms;
-            if s == 2 {
-                humanise += ms;
-            }
+            each[s] += ms;
         }
         work += own;
         longest = longest.max(own);
     }
-    (work / slots.clamp(1, games.len().max(1) as i64)).max(humanise / phrasly.max(1)).max(longest)
+    (work / slots.clamp(1, games.len().max(1) as i64)).max(each[0] / research.max(1)).max(each[2] / phrasly.max(1)).max(longest)
 }
 
 pub async fn current(db: &Pool, cfg: &Config) -> Result<Option<Batch>> {
@@ -147,7 +144,7 @@ pub async fn current(db: &Pool, cfg: &Config) -> Result<Option<Batch>> {
         done,
         written,
         busy: open.len() as i64,
-        left_ms: time_left(&open, typical, cap("stages", 20), cap("phrasly", 5)),
+        left_ms: time_left(&open, typical, cap("stages", 20), cap("research", 8), cap("phrasly", 5)),
         typical,
     }))
 }

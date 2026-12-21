@@ -201,8 +201,29 @@ impl OpenAi {
         Ok(text)
     }
 
-    /// `research()`: `on_log` gets "Searching: …" / "Reading: …", each once.
+    /// `research_once`, tried again when OpenAI cut it off for the tokens used
+    /// that minute. An exception to "a broken stream is never retried": this one
+    /// has a known cause and a known cure, and going on without research pays for
+    /// a text of ten words. What was used before the cut is counted, and billed.
     pub async fn research(&self, model: &str, system: &str, user: &str, usage: &StageUsage, mut on_log: impl FnMut(&str)) -> CallResult<Map<String, Value>> {
+        for n in 1..3 {
+            match self.research_once(model, system, user, usage, &mut on_log).await {
+                Err(CallError::Service(e)) if e.contains(RATE_LIMITED) => {
+                    usage.rate_limited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // The limit is per minute, and those cut off together must
+                    // not come back together: 20 to 30 s, then 40 to 50 s.
+                    let wait = self.retry_base * 14 * n + self.retry_base.mul_f64(rand::random::<f64>() * 6.0);
+                    tracing::warn!(n, wait_ms = wait.as_millis() as u64, error = %e, "research cut off by the token limit, trying again");
+                    tokio::time::sleep(wait).await;
+                }
+                other => return other,
+            }
+        }
+        self.research_once(model, system, user, usage, &mut on_log).await
+    }
+
+    /// `research()`: `on_log` gets "Searching: …" / "Reading: …", each once.
+    async fn research_once(&self, model: &str, system: &str, user: &str, usage: &StageUsage, mut on_log: impl FnMut(&str)) -> CallResult<Map<String, Value>> {
         self.check_key()?;
         let payload = json!({"model": model, "instructions": system, "input": user, "tools": [{"type": "web_search"}]});
         let mut streamed = payload.clone();
@@ -252,8 +273,7 @@ impl OpenAi {
             }
             if matches!(kind, "response.failed" | "response.incomplete" | "error") {
                 add_research_usage(&event["response"]["usage"], usage);
-                let msg = event["response"]["error"]["message"].as_str().or(event["message"].as_str()).unwrap_or(kind);
-                return Err(CallError::Service(format!("OpenAI research failed: {msg}")));
+                return Err(CallError::Service(format!("OpenAI research failed: {}", stream_error(&event).unwrap_or_else(|| kind.to_string()))));
             }
             Ok(None)
         };
@@ -333,6 +353,20 @@ fn completion_text(data: &Value, usage: &StageUsage) -> CallResult<String> {
 }
 
 /// No JSON mode alongside web_search, so the outermost `{…}` of the text.
+/// OpenAI's code for it, as `stream_error` puts it in the message.
+const RATE_LIMITED: &str = "OpenAI research failed: rate_limit_exceeded";
+
+/// The reason in a stream's failure event, code first. It sits in the response,
+/// in `error`, or on the event itself, depending on the event.
+fn stream_error(event: &Value) -> Option<String> {
+    let at = [&event["response"]["error"], &event["error"], event].into_iter().find(|e| e["message"].is_string() || e["code"].is_string());
+    let part = |k: &str| at.and_then(|e| e[k].as_str()).filter(|s| !s.is_empty());
+    match (part("code"), part("message")) {
+        (Some(c), Some(m)) => Some(format!("{c}: {m}")),
+        (one, other) => one.or(other).or(event["response"]["incomplete_details"]["reason"].as_str()).map(str::to_string),
+    }
+}
+
 fn research_answer(response: &Value, usage: &StageUsage) -> CallResult<Map<String, Value>> {
     add_research_usage(&response["usage"], usage);
     let mut text = String::new();
@@ -354,5 +388,23 @@ fn research_answer(response: &Value, usage: &StageUsage) -> CallResult<Map<Strin
     match parsed {
         Some(Value::Object(m)) => Ok(m),
         _ => Err(CallError::Service("The research step did not return valid JSON.".into())),
+    }
+}
+
+#[cfg(test)]
+mod stream_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_stream_says_why() {
+        for (event, why) in [
+            (json!({"type": "error", "error": {"type": "tokens", "code": "rate_limit_exceeded", "message": "Slow down"}}), Some("rate_limit_exceeded: Slow down")),
+            (json!({"type": "error", "code": "server_error", "message": "Oops"}), Some("server_error: Oops")),
+            (json!({"type": "response.failed", "response": {"error": {"code": null, "message": "Bad"}}}), Some("Bad")),
+            (json!({"type": "response.incomplete", "response": {"error": null, "incomplete_details": {"reason": "max_output_tokens"}}}), Some("max_output_tokens")),
+            (json!({"type": "error"}), None),
+        ] {
+            assert_eq!(stream_error(&event).as_deref(), why);
+        }
     }
 }
