@@ -114,12 +114,14 @@ async fn the_page_hears_of_rows_as_they_change() {
 #[tokio::test]
 async fn generate_opens_a_batch_and_starts_all_of_it() {
     let laravel = MockServer::start().await;
+    // Before the mocks: without a database this ends here, and they would
+    // fail the test for never being called.
+    let Some((app, _)) = site("wr_generate", &laravel.uri()).await else { return };
     Mock::given(method("POST")).and(path("/api/writer-page/runs")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"run": 9, "total": 60}))).expect(1).mount(&laravel).await;
     // Ten left after the first part, then done.
     let start = || Mock::given(method("POST")).and(path("/api/writer-page/runs/9/start"));
     start().respond_with(ResponseTemplate::new(200).set_body_json(json!({"remaining": 10}))).up_to_n_times(1).mount(&laravel).await;
     start().respond_with(ResponseTemplate::new(200).set_body_json(json!({"remaining": 0}))).mount(&laravel).await;
-    let Some((app, _)) = site("wr_generate", &laravel.uri()).await else { return };
     let click = |ours: bool| {
         let r = Request::post("/api/runs").header("cookie", cookie()).header("content-type", "application/json");
         let r = if ours { r.header("x-writer-page", "1").header("sec-fetch-site", "same-origin") } else { r.header("sec-fetch-site", "same-site") };
@@ -142,12 +144,14 @@ async fn generate_opens_a_batch_and_starts_all_of_it() {
 #[tokio::test]
 async fn review_clicks_go_to_laravel_as_the_admin() {
     let laravel = MockServer::start().await;
+    // Before the mocks: without a database this ends here, and they would
+    // fail the test for never being called.
+    let Some((app, db)) = site("wr_review", &laravel.uri()).await else { return };
     let answer = |p: &str, v: Value| Mock::given(method("POST")).and(path(p)).respond_with(ResponseTemplate::new(200).set_body_json(v));
     answer("/api/writer-page/drafts/approve", json!({"done": [4], "refused": []})).expect(1).mount(&laravel).await;
     answer("/api/writer-page/drafts/regenerate", json!({"run": 7, "total": 3})).expect(1).mount(&laravel).await;
     // A rewrite that joined a batch still has to be started.
     answer("/api/writer-page/runs/7/start", json!({"remaining": 0})).expect(1).mount(&laravel).await;
-    let Some((app, db)) = site("wr_review", &laravel.uri()).await else { return };
     let call = |uri: &str, body: Option<&str>| {
         let r = Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(uri).header("cookie", cookie()).header("content-type", "application/json");
         app.clone().oneshot(r.header("x-writer-page", "1").body(Body::from(body.unwrap_or("").to_string())).unwrap())
