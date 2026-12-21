@@ -220,6 +220,29 @@ pub fn research_system(f: &Fragments, s: &Settings) -> String {
     format!("{}\n\n{}", s.prompt("research"), f.cg("FENCE_RULE"))
 }
 
+/// "Research deeper"'s system prompt.
+pub fn deep_tags_system(f: &Fragments, s: &Settings) -> String {
+    format!("{}\n\n{}", s.prompt("deep_tags"), f.cg("FENCE_RULE"))
+}
+
+/// Research's brief with what is known by now: the finished text and what the
+/// first research found and read. `known`: tags not to come up with again.
+pub fn deep_tags_user(game: &GameData, tag_names: &[String], known: &[String], text: &str, research: Option<&Value>) -> String {
+    let mut out = research_user(game, tag_names, known);
+    if !php::trim(text).is_empty() {
+        out.push_str(&format!("\n\nOUR DESCRIPTION of the game:\n{}", fence_wrap("description", text)));
+    }
+    // Facts and pages come from the web, so fenced as well.
+    if let Some(facts) = research_facts(research) {
+        out.push_str(&format!("\n\nFACTS FOUND BEFORE:\n{}", fence_wrap("facts", &facts.join("\n"))));
+    }
+    let pages = research.map(|r| list_strings(&r["sources"])).unwrap_or_default();
+    if !pages.is_empty() {
+        out.push_str(&format!("\n\nPAGES READ BEFORE:\n{}", fence_wrap("pages", &pages.join("\n"))));
+    }
+    out
+}
+
 /// `ResearchGame::brief`. `tag_names`: every tag, in id order (pluck);
 /// `selected_names`: the game's, in the same order.
 pub fn research_user(game: &GameData, tag_names: &[String], selected_names: &[String]) -> String {

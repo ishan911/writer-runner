@@ -179,6 +179,20 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
                     n.fetch_sub(1, Ordering::Relaxed);
                 });
             }
+            "research_tags" => {
+                let Some(draft) = cmd.draft_id else {
+                    tracing::warn!(raw, "research_tags without draft_id, dropped");
+                    let _ = queue.ack(&raw).await;
+                    continue;
+                };
+                let (ctx, n) = (ctx.clone(), in_flight.clone());
+                n.fetch_add(1, Ordering::Relaxed);
+                tasks.spawn(async move {
+                    pipeline::tags::run(&ctx, draft).await;
+                    let _ = ctx.redis.ack(&raw).await;
+                    n.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
             op @ ("pause_run" | "resume_run" | "cancel_run") => {
                 let status = match op {
                     "pause_run" => "paused",
@@ -223,7 +237,15 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
 async fn requeue_orphans(ctx: &Ctx, queue: &Redis) -> Result<usize> {
     let mut kept = vec![];
     for raw in queue.take_orphans().await? {
-        let Some(c) = serde_json::from_str::<Command>(&raw).ok().filter(|c| c.op == "run_stage") else { continue };
+        let Some(c) = serde_json::from_str::<Command>(&raw).ok() else { continue };
+        if c.op == "research_tags" {
+            // It looks for its mark itself, so a reported one is not paid again.
+            kept.push(c);
+            continue;
+        }
+        if c.op != "run_stage" {
+            continue;
+        }
         if let Some(d) = db::load_draft(&ctx.db, c.draft_id.unwrap_or(0)).await? {
             if d.status == "running" && d.stage_running.is_some() {
                 kept.push(Command { stage: d.stage_running, fresh: c.fresh && d.stage_running == c.stage, ..c });

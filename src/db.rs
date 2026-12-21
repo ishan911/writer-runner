@@ -140,6 +140,34 @@ pub async fn load_draft(db: &Pool, id: i64) -> Result<Option<Draft>> {
     }))
 }
 
+/// What "Research deeper" reads of a draft.
+#[derive(Debug, PartialEq)]
+pub struct TagSearch {
+    pub game_id: i64,
+    pub text: String,
+    pub research: Option<Value>,
+    /// Tags it has as chips, taken, suggested or removed.
+    pub chips: Vec<i64>,
+}
+
+/// None unless Laravel's mark is still on it (`Actions\ResearchTags`).
+pub async fn tag_search(db: &Pool, id: i64) -> Result<Option<TagSearch>> {
+    let row = sqlx::query(
+        "SELECT game_id, COALESCE(NULLIF(final_text, ''), text_step1, '') AS body, research, meta_tags FROM description_drafts
+         WHERE id = ? AND status NOT IN ('running', 'approved', 'translated') AND JSON_VALUE(tag_research, '$.state') = 'running'",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(TagSearch {
+        game_id: int_col(&r, "game_id")?.unwrap_or(0),
+        text: r.try_get("body")?,
+        research: Some(json_col(&r, "research")).filter(|v| !v.is_null()),
+        chips: json_col(&r, "meta_tags").as_array().into_iter().flatten().filter_map(|t| crate::config::as_int(&t["id"])).collect(),
+    }))
+}
+
 /// The columns a stage may write. A whitelist, because the names are put in
 /// the SQL text.
 const WRITABLE: &[&str] = &[

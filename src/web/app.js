@@ -138,17 +138,25 @@ function row(r) {
     <td>${score(r)}</td>
     <td>${r.words || r.status === "attention" ? `<button class="num ${words}" data-pop="text" aria-label="${r.words} words, show the text">${r.words}</button>` : `<span class="dim">…</span>`}</td>
     <td>${quality}</td>
-    <td><div class="stack tg">${tagLine("Added", r.added.length, "")}${tagLine("Suggested", "+" + r.suggested.length, "dash")}${tagLine("Total", n, low ? "bad" : "good")}</div></td>
+    <td><div class="stack tg">${tagLine("Added", r.added.length, "")}${tagLine("Suggested", "+" + r.suggested.length, "dash")}${tagLine("Total", n, low ? "bad" : "good")}${deeperButton(r)}</div></td>
     <td><button class="num ${r.shots ? "" : "bad"}" data-pop="screenshots" aria-label="${r.shots} screenshots, show them">${r.shots}</button></td>
     <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span>`}</td>
     <td><span class="pill ${state}">${label}</span>${why}</td>
     <td><div class="acts">${buttons(r)}</div></td></tr>` + (open.has(r.id) ? `<tr class="detail"><td colspan="11">${chips(r)}</td></tr>` : "");
 }
 
+/** Under the tags of a finished text that is not sent yet. */
+function deeperButton(r) {
+  if (r.deeper === "running") return `<button class="deep" disabled><span class="mini"></span>Researching…</button>`;
+  if (!can.deeper(r)) return "";
+  const last = r.deeper === "failed" ? "The last search failed. Click to try again" : r.deeper === "done" ? `The last search found ${plural(r.fresh.length, "tag", "tags")}` : "A paid web search for more tags. The text is not touched";
+  return `<button class="deep" data-do="deeper" title="${last}">Research deeper</button>`;
+}
+
 const BIN = `<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10M9 9v5M11 9v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function buttons(r) {
-  const off = isBusy(r) ? " disabled" : "";
+  const off = isBusy(r) || r.deeper === "running" ? " disabled" : "";
   const main = r.status === "sent"
     ? `<button class="btn sm" data-do="undo"${r.can_undo ? "" : ' disabled title="Approved before Undo existed, so the old text was not kept"'}>Undo</button>`
     : `<button class="btn sm go" data-do="approve"${can.approve(r) ? "" : " disabled"}>Approve</button><button class="btn sm re" data-do="regenerate"${off}>Regenerate</button>`;
@@ -160,7 +168,7 @@ function chips(r) {
   const fixed = r.status === "sent" || isBusy(r);
   const chip = (t, cls, title) => t.on_game || fixed
     ? `<span class="chip ${t.on_game ? "" : cls}">${esc(t.name)}</span>`
-    : `<button class="chip ${cls}" data-tag="${t.id}" data-accept="${cls === "sg"}" title="${title}">${esc(t.name)}</button>`;
+    : `<button class="chip ${cls}${r.fresh.includes(t.id) ? " new" : ""}" data-tag="${t.id}" data-accept="${cls === "sg"}" title="${title}">${esc(t.name)}</button>`;
   const list = (tags, cls, title) => tags.map((t) => chip(t, cls, title)).join("") || `<span class="dim">none</span>`;
   return `<div class="chips" data-draft="${r.id}"><b>Added</b>${list(r.added, "ok", "Approve puts it on the game. Click to take it back")}<b>Suggested</b>${list(r.suggested, "sg", "Click to add it")}</div>`;
 }
@@ -397,6 +405,7 @@ function live() {
   source.onmessage = (e) => {
     const d = JSON.parse(e.data);
     if (d.rows.length || d.gone.length) {
+      for (const r of d.rows) searched(rows.find((x) => x.id === r.id), r);
       const gone = new Set([...d.gone, ...d.rows.map((r) => r.id)]);
       rows = rows.filter((r) => !gone.has(r.id)).concat(d.rows);
       for (const r of d.rows) cache.delete("text:" + r.id);
@@ -412,6 +421,13 @@ function live() {
     if (source.readyState !== EventSource.CLOSED) return;
     setTimeout(async () => (await load()) ? live() : setTimeout(live, 10000), 3000);
   };
+}
+
+/** A search for more tags that just ended: say so and unfold what it found. */
+function searched(was, r) {
+  if (!was || was.deeper !== "running" || r.deeper === "running" || !r.deeper) return;
+  if (r.fresh.length) open.add(r.id);
+  toast(`${r.game}: ` + (r.deeper === "failed" ? "the tag search failed" : r.fresh.length ? `${plural(r.fresh.length, "new tag", "new tags")} suggested` : "no more tags found"));
 }
 
 /** How far one game is, from how long each step usually takes. */
@@ -617,12 +633,15 @@ let working = false; // one action at a time: its rows are about to change
 
 /** Which rows an action is for; Laravel has the last word. */
 const can = {
-  approve: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0,
-  regenerate: (r) => !isBusy(r) && r.status !== "sent",
+  approve: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0 && r.deeper !== "running",
+  regenerate: (r) => !isBusy(r) && r.status !== "sent" && r.deeper !== "running",
+  deeper: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
   undo: (r) => r.status === "sent" && r.can_undo,
-  delete: (r) => !isBusy(r),
+  delete: (r) => !isBusy(r) && r.deeper !== "running",
 };
-const BULK = { approve: "Approve", regenerate: "Regenerate", undo: "Undo", delete: "Delete" };
+/** Few tags, and not looked for before: a second search finds the same. */
+const lowTags = () => rows.filter((r) => can.deeper(r) && r.deeper !== "done" && tags(r) < limits.min_tags);
+const BULK = { approve: "Approve", regenerate: "Regenerate", deeper: "Research deeper (tags only)", undo: "Undo", delete: "Delete" };
 const chosen = () => rows.filter((r) => selected.has(r.id));
 
 function syncSelected() {
@@ -640,8 +659,12 @@ function syncSelected() {
     b.hidden = !c;
     b.disabled = working;
   }
-  const clean = rows.filter((r) => r.clean).length;
+  const clean = rows.filter((r) => r.clean && can.approve(r)).length;
   $("selClean").disabled = $("apprClean").disabled = !clean || working;
+  const low = lowTags().length;
+  $("deepLow").hidden = !low;
+  $("deepLow").disabled = working;
+  $("deepLow").textContent = `Research deeper on all low tags ${low}`;
 }
 
 /** Sends the ids in parts, says how it went, and shows the rows as they are now. */
@@ -717,6 +740,12 @@ const DO = {
     if (!(await ask(`Delete ${plural(list.length, "text", "texts")}?`, lines, "Delete", "del"))) return;
     await send("delete", list, {}, "text deleted");
   },
+  async deeper(list) {
+    list = list.filter(can.deeper);
+    // One game: one click, as Regenerate.
+    if (list.length > 1 && !(await ask(`Research more tags for ${list.length} games?`, [`That is ${list.length} paid web searches, and they cannot be stopped once started.`, "What they find is only suggested. The texts, scores and meta are not touched."], "Research deeper"))) return;
+    await send("deeper", list, {}, "looking for more tags. The text is not touched");
+  },
   async regenerate(list) {
     list = list.filter(can.regenerate);
     const edited = list.filter((r) => r.edited), big = list.length > (info?.ask_over ?? 50);
@@ -755,9 +784,10 @@ $("selNone").addEventListener("click", () => {
 });
 $("selClean").addEventListener("click", () => {
   selected.clear();
-  for (const r of rows) if (r.clean) selected.add(r.id);
+  for (const r of rows) if (r.clean && can.approve(r)) selected.add(r.id);
   syncSelected();
 });
+$("deepLow").addEventListener("click", () => DO.deeper(lowTags()));
 $("apprClean").addEventListener("click", () => DO.approve(rows.filter((r) => r.clean)));
 for (const b of document.querySelectorAll("[data-bulk]")) b.addEventListener("click", () => DO[b.dataset.bulk](chosen()));
 

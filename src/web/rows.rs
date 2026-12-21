@@ -154,6 +154,10 @@ pub struct Row {
     /// Approved with a copy of what it replaced (bsfg `UndoApproval`). Laravel
     /// decides; this only greys the button of the older ones out.
     pub can_undo: bool,
+    /// "Research deeper": running, done, failed, or "" when never asked.
+    pub deeper: String,
+    /// The tags the last one found.
+    pub fresh: Vec<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -250,7 +254,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
 
     let sql = format!(
         "SELECT d.id, d.game_id, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
-                d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.banned_hits,
+                d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.tag_research, d.banned_hits,
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
                 CAST(COALESCE(d.finished_at, d.updated_at, d.created_at) AS CHAR) AS at,
@@ -261,6 +265,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
          WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];
+    let lost_after = cfg.int("description_writer.page.tag_research_minutes", 60);
     // Audited: SHOWN is a constant above.
     for r in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await? {
         let game_id = int_col(&r, "game_id")?.unwrap_or(0);
@@ -273,6 +278,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
         let tags = on_game.get(&game_id).cloned().unwrap_or_default();
         let (added, suggested) = chips(&tags, &json_col(&r, "meta_tags"));
         let body: Option<String> = r.try_get("body")?;
+        let (deeper, fresh) = deeper(&json_col(&r, "tag_research"), lost_after);
         let title: Option<String> = r.try_get("meta_title")?;
         let description = r.try_get::<Option<String>, _>("meta_description")?.unwrap_or_default();
         let facts = Facts {
@@ -330,11 +336,24 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             flagged: flagged(&facts, l),
             edited: int_col(&r, "edited")?.unwrap_or(0) != 0,
             can_undo: int_col(&r, "can_undo")?.unwrap_or(0) != 0,
+            deeper,
+            fresh,
             added,
             suggested,
         });
     }
     Ok(rows)
+}
+
+/// The mark `ResearchTags` keeps, as (state, tags found). One under way for
+/// longer than `minutes` was lost: `DescriptionDraft::researchingTags`.
+fn deeper(mark: &Value, minutes: i64) -> (String, Vec<i64>) {
+    let state = mark["state"].as_str().unwrap_or("");
+    let at = mark["at"].as_str().and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok());
+    if state == "running" && at.is_none_or(|a| chrono::Utc::now() - a.to_utc() >= chrono::TimeDelta::minutes(minutes)) {
+        return ("failed".into(), vec![]);
+    }
+    (state.into(), crate::db::id_list(&mark["found"]))
 }
 
 /// Tags as (added, suggested): on the game or approved for it, then the

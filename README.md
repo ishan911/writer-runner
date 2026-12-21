@@ -13,6 +13,7 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 |---|---|
 | `src/main.rs` | CLI, queue loop, heartbeat, orphan requeue, graceful shutdown |
 | `src/pipeline.rs` | the stages and the chain (ports of the `Jobs\*` classes) |
+| `src/pipeline/tags.rs` | "Research deeper": one search for more tags, reported to Laravel |
 | `src/providers/` | OpenAI (chat + Responses research, streamed), Phrasly, AI detector; the retry rule |
 | `src/writer/` | ports of the PHP writer rules: prompts, text, guard, meta, phrases, settings |
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |

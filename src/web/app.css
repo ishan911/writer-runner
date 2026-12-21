@@ -142,6 +142,14 @@ button.chip:disabled { cursor: default; box-shadow: none; }
 .chip.ok { background: #ecfdf3; border-color: #86efac; color: #166534; }
 .ask ul { margin: 8px 0 0; padding-left: 18px; max-height: 40vh; overflow: auto; }
 
+/* Research deeper (tags only) */
+.deep { border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; border-radius: 999px; padding: 2px 6px; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.deep:hover:enabled, .btn.deeper:hover:enabled { background: #e0e7ff; }
+.deep:disabled { opacity: .75; cursor: default; }
+.btn.deeper { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.mini { display: inline-block; width: 9px; height: 9px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -1px; margin-right: 4px; }
+.chip.new { box-shadow: 0 0 0 2px #a5b4fc; }
+
 /* Prompts */
 .prompt { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; margin-bottom: 8px; }
 .prompt summary { padding: 11px 14px; cursor: pointer; }

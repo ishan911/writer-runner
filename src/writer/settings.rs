@@ -64,7 +64,8 @@ impl Settings {
 
     /// `Prompts::text($key)`: the saved edit, else the built-in file.
     pub fn prompt(&self, key: &str) -> String {
-        let entry = &self.catalogue[key];
+        // Indexing a Map panics on a key an older config.json does not have.
+        let entry = self.catalogue.get(key).unwrap_or(&Value::Null);
         let setting = entry["setting"].as_str().unwrap_or("");
         match self.get(setting) {
             v if truthy(v) => v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()),

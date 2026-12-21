@@ -96,6 +96,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/drafts/approve", post(approve))
         .route("/api/drafts/undo", post(undo))
         .route("/api/drafts/delete", post(delete))
+        .route("/api/drafts/deeper", post(deeper))
         .route("/api/drafts/{id}/tag", post(tag))
         .route("/api/prompts", get(prompts).post(save_prompt))
         .route("/api/drafts/{id}/text", get(draft_text))
@@ -310,6 +311,11 @@ async fn undo(State(app): State<Arc<App>>, Extension(user): Extension<User>, Jso
 
 async fn delete(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
     each(&app, &user, "delete", json!({"drafts": d.drafts})).await
+}
+
+/// Paid: one search per draft, which Laravel hands to this program's queue.
+async fn deeper(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&app, &user, "deeper", json!({"drafts": d.drafts})).await
 }
 
 /// {done: [id], refused: [{id, game, why}]}, as Laravel answers it.

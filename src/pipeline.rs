@@ -6,6 +6,8 @@
 //! Writer's drawer, the Writer queue and Danny read it, and some of it is
 //! matched on (spec/description-writer.md).
 
+pub mod tags;
+
 use crate::config::{Config, as_float, as_int, truthy};
 use crate::db::{self, Draft, Pool};
 use crate::php;
@@ -45,6 +47,8 @@ pub struct Ctx {
 pub struct Caps {
     pub stages: Arc<Semaphore>,
     pub openai: Semaphore,
+    /// "Research deeper", within openai's.
+    pub tags: Semaphore,
     pub phrasly: Semaphore,
     pub detector: Semaphore,
 }
@@ -55,6 +59,7 @@ impl Caps {
         Self {
             stages: Arc::new(Semaphore::new(cap("stages", 50))),
             openai: Semaphore::new(cap("openai", 50)),
+            tags: Semaphore::new(cap("tags", 8)),
             phrasly: Semaphore::new(cap("phrasly", 10)),
             detector: Semaphore::new(cap("detector", 10)),
         }

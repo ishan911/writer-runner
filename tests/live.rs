@@ -36,7 +36,7 @@ async fn site(name: &str, laravel: &str) -> Option<(axum::Router, Pool)> {
             id BIGINT UNSIGNED PRIMARY KEY, game_id BIGINT UNSIGNED NOT NULL, status VARCHAR(20) NOT NULL, stage_running TINYINT UNSIGNED NULL, step TINYINT UNSIGNED NOT NULL DEFAULT 0,
             attention_reason VARCHAR(30) NULL, error TEXT NULL, activity LONGTEXT NULL, text_step1 LONGTEXT NULL, final_text LONGTEXT NULL, edited TINYINT(1) NOT NULL DEFAULT 0, before_approval LONGTEXT NULL,
             ai_after TINYINT UNSIGNED NULL, ai_stale TINYINT(1) NOT NULL DEFAULT 0, ai_classes_after LONGTEXT NULL, rating_3 TINYINT UNSIGNED NULL,
-            meta_title VARCHAR(255) NULL, meta_description TEXT NULL, meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, banned_hits LONGTEXT NULL,
+            meta_title VARCHAR(255) NULL, meta_description TEXT NULL, meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, tag_research LONGTEXT NULL, banned_hits LONGTEXT NULL,
             finished_at TIMESTAMP NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)",
         "CREATE TABLE writer_runs (id BIGINT UNSIGNED PRIMARY KEY, source VARCHAR(20) NOT NULL, status VARCHAR(16) NOT NULL, total INT UNSIGNED NOT NULL DEFAULT 0)",
         "CREATE TABLE writer_run_items (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, run_id BIGINT UNSIGNED NOT NULL, draft_id BIGINT UNSIGNED NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued',
@@ -166,6 +166,9 @@ async fn review_clicks_go_to_laravel_as_the_admin() {
         "UPDATE description_drafts SET status = 'approved', before_approval = '{}', final_text = 'x' WHERE id = 3",
         "INSERT INTO tags (id, name) VALUES (1, 'Own')",
         "INSERT INTO game_tag VALUES (4, 1)",
+        r#"UPDATE description_drafts SET tag_research = '{"state":"done","at":"2026-12-01T10:00:00+00:00","found":[3]}' WHERE id = 4"#,
+        // Asked for weeks ago and never answered.
+        r#"UPDATE description_drafts SET tag_research = '{"state":"running","at":"2026-12-01T10:00:00+00:00"}' WHERE id = 1"#,
         r#"UPDATE description_drafts SET meta_tags = '[{"id":1,"name":"Own","approved":true},{"id":2,"name":"Yes","approved":true},{"id":3,"name":"Maybe"}]' WHERE id = 4"#,
     ] {
         sqlx::query(sql).execute(&db).await.unwrap();
@@ -176,5 +179,6 @@ async fn review_clicks_go_to_laravel_as_the_admin() {
     assert_eq!((&row(4)["status"], &row(4)["stage"], &row(4)["can_undo"]), (&json!("queued"), &json!(1), &json!(false)));
     assert_eq!(row(4)["added"], json!([{"id": 1, "name": "Own", "on_game": true}, {"id": 2, "name": "Yes", "on_game": false}]));
     assert_eq!(row(4)["suggested"], json!([{"id": 3, "name": "Maybe", "on_game": false}]));
+    assert_eq!((&row(4)["deeper"], &row(4)["fresh"], &row(1)["deeper"], &row(3)["deeper"]), (&json!("done"), &json!([3]), &json!("failed"), &json!("")));
     assert_eq!((&row(3)["status"], &row(3)["can_undo"]), (&json!("sent"), &json!(true)));
 }
