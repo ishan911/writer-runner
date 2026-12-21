@@ -1,6 +1,6 @@
 [package]
 name = "writer-runner"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -28,4 +28,5 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 wiremock = "0.6.5"

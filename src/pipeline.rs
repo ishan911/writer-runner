@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 /// Everything a stage needs, shared by every task.
 pub struct Ctx {
@@ -171,27 +171,48 @@ pub async fn run(ctx: &Ctx, draft_id: i64, mut stage: i64, mut fresh: bool, run_
     }
 }
 
-/// One stage. Ok(Some(next)) when the chain goes on.
-async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Option<i64>, single: bool) -> anyhow::Result<Option<i64>> {
-    // A paused run holds its drafts here, outside every cap; a cancelled one
-    // ends them. Checked before each stage, so pausing never cuts a paid call.
-    if let Some(run) = run_id {
-        loop {
-            match db::run_status(&ctx.db, run).await?.as_deref() {
-                Some("paused") => tokio::time::sleep(Duration::from_secs(3)).await,
-                Some("cancelled") => {
-                    if still_running(ctx, draft_id, stage).await? {
-                        db::activity(&ctx.db, draft_id, stage, "failed", None, Some("The run was cancelled."), None).await;
-                        unless_lost(attention(ctx, draft_id, stage, "error", Some("The run was cancelled.")).await)?;
-                        db::item_stage_done(&ctx.db, run, draft_id, stage, 0, None, 0, Some(("cancelled", None))).await?;
-                    }
-                    return Ok(None);
-                }
-                _ => break,
+/// A stage slot, or None when the draft's run was cancelled. A paused run
+/// holds its drafts here without a slot. Asked before each stage, so neither
+/// pausing nor stopping ever cuts a paid call.
+///
+/// The run is read again once the slot is ours: a big batch waits minutes for
+/// one, and a run stopped meanwhile used to go on and pay for one stage of
+/// every draft still waiting (found 2026-12-21, before any button could stop
+/// a run).
+async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSemaphorePermit>> {
+    let stages = ctx.caps.stages.clone();
+    let Some(run) = run_id else { return Ok(Some(stages.acquire_owned().await?)) };
+    loop {
+        match db::run_status(&ctx.db, run).await?.as_deref() {
+            Some("cancelled") => return Ok(None),
+            Some("paused") => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
             }
+            _ => {}
+        }
+        let permit = stages.clone().acquire_owned().await?;
+        // Paused or cancelled while it waited: the slot goes back (dropped)
+        // and the loop above decides.
+        if !matches!(db::run_status(&ctx.db, run).await?.as_deref(), Some("paused" | "cancelled")) {
+            return Ok(Some(permit));
         }
     }
-    let _permit = ctx.caps.stages.clone().acquire_owned().await?;
+}
+
+/// One stage. Ok(Some(next)) when the chain goes on.
+async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Option<i64>, single: bool) -> anyhow::Result<Option<i64>> {
+    let Some(_permit) = slot(ctx, run_id).await? else {
+        // The run was cancelled: the draft ends here, with no call made.
+        if let Some(run) = run_id
+            && still_running(ctx, draft_id, stage).await?
+        {
+            db::activity(&ctx.db, draft_id, stage, "failed", None, Some("The run was cancelled."), None).await;
+            unless_lost(attention(ctx, draft_id, stage, "error", Some("The run was cancelled.")).await)?;
+            db::item_stage_done(&ctx.db, run, draft_id, stage, 0, None, 0, Some(("cancelled", None))).await?;
+        }
+        return Ok(None);
+    };
 
     let Some(draft) = db::load_draft(&ctx.db, draft_id).await? else { return Ok(None) };
     if draft.status != "running" || draft.stage_running != Some(stage) {

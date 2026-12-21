@@ -1,0 +1,15 @@
+# The writer page's subdomain: copy to its document root as .htaccess, with the
+# site's port (9411 live, 9412 dev; WRITER_RUNNER_LISTEN in the site's .env).
+# Off, or Apache asks the runner for /index.html instead of / (even with no
+# such file on disk: its lookup is forwarded too, and seems to find one).
+DirectoryIndex disabled
+RewriteEngine On
+# Certificate renewal files are never the runner's. This host serves them from
+# /var/www/html/.well-known before this file is read; the rule is for one that
+# looks here.
+RewriteRule ^\.well-known/acme-challenge/ - [L]
+# A login cookie must never travel in the clear.
+RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+RewriteCond %{HTTPS} !=on
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+RewriteRule ^(.*)$ http://127.0.0.1:9412/$1 [P,L]

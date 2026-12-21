@@ -17,7 +17,7 @@ use writer_runner::providers::detector::Detector;
 use writer_runner::providers::openai::OpenAi;
 use writer_runner::providers::phrasly::Phrasly;
 use writer_runner::redis::{Command, Redis};
-use writer_runner::{db, pipeline};
+use writer_runner::{db, pipeline, web};
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -41,6 +41,10 @@ struct Args {
     /// Reads only; no call, no write.
     #[arg(long)]
     prompts: bool,
+    /// Serve the web page on this address (127.0.0.1:9412) instead of
+    /// `description_writer.runner.listen` in config.json.
+    #[arg(long)]
+    listen: Option<String>,
 }
 
 #[tokio::main]
@@ -83,13 +87,13 @@ async fn main() -> Result<()> {
         pipeline::run(&ctx, draft, args.stage, false, None, true).await;
         return Ok(());
     }
-    serve(ctx).await
+    serve(ctx, args.listen).await
 }
 
 /// The queue loop: commands in, one task per command, until SIGTERM; then
 /// stop taking commands and let the stages in flight finish (their calls are
 /// paid for already). systemd's TimeoutStopSec covers the longest stage.
-async fn serve(ctx: Arc<Ctx>) -> Result<()> {
+async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
     // Its own connection: BRPOPLPUSH blocks the connection it runs on, and the
     // shared one carries every stage's live-buffer writes.
     let queue = Redis::connect_blocking(&ctx.cfg).await?;
@@ -108,6 +112,24 @@ async fn serve(ctx: Arc<Ctx>) -> Result<()> {
             }
         })
     };
+
+    // Beside the queue, never in its way: a page that cannot start (no secret,
+    // port taken) is logged and the stages run on. It answers until the process
+    // ends, so the page also works while a restart waits for stages in flight.
+    match web::App::from_config(&ctx.cfg, in_flight.clone()) {
+        Ok(app) => match listen.as_deref().or(ctx.cfg.str("description_writer.runner.listen")) {
+            Some(addr) => {
+                let addr = addr.to_string();
+                tokio::spawn(async move {
+                    if let Err(e) = web::serve(app, &addr).await {
+                        tracing::error!(addr, error = %format!("{e:#}"), "the web page is not running");
+                    }
+                });
+            }
+            None => tracing::info!("web page off: no listen address (WRITER_RUNNER_LISTEN)"),
+        },
+        Err(why) => tracing::info!("web page off: {why}"),
+    }
 
     let mut tasks = JoinSet::new();
     let mut stop = Box::pin(shutdown());

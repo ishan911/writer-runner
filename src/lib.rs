@@ -9,4 +9,5 @@ pub mod php;
 pub mod pipeline;
 pub mod providers;
 pub mod redis;
+pub mod web;
 pub mod writer;

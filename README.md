@@ -17,14 +17,16 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 | `src/writer/` | ports of the PHP writer rules: prompts, text, guard, meta, phrases, settings |
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |
 | `src/redis.rs` | command queue, heartbeat, LiveBuffer, ResultCache |
+| `src/web/` | the batch review page: login from Laravel's signed link, and (phase 1) an empty page |
 | `src/php.rs` | PHP functions whose exact output reaches a prompt (`json_encode`, `strip_tags`, …) |
-| `deploy/` | the systemd user unit and `install.sh`, which installs a release on the server |
+| `deploy/` | the systemd user unit, `install.sh`, which installs a release on the server, and the page's `htaccess` |
 | `.github/workflows/release.yml` | tests every push; a `v*` tag builds the static binary and publishes a release |
 
 ## Run
 
 ```bash
-cargo test                       # unit tests + providers against a mock server
+cargo test                       # unit tests, providers against a mock server, the page's login
+                                 # (tests/stop.rs and ownership.rs also need a database: see their top lines)
 cargo run -- --site ~/domains/dev.bestfreesexgames.com          # the queue loop
 cargo run -- --site … --once 123 --stage 1 [--claim]           # one stage, then exit
 ```
@@ -73,6 +75,10 @@ the last 3 versions.
 **Once per site:** `systemctl --user enable --now writer-runner@<site>` (after the first
 install, which puts the unit in place), then in Content Writer settings switch **Engine** to
 Rust (refused while there is no heartbeat). Logs: `~/writer-runner/<site>.log`.
+
+**The web page**, per site: `WRITER_RUNNER_URL`, `WRITER_RUNNER_SECRET` and `WRITER_RUNNER_LISTEN` in the
+site's `.env`, its config export, then a restart; `deploy/htaccess` in the subdomain's document root as
+`.htaccess`, with that site's port. The log says `web page up`, or why not.
 
 ## Rules
 
