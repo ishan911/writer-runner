@@ -15,6 +15,7 @@ use writer_runner::db::{self, Pool};
 use writer_runner::pipeline::{self, Caps, Ctx};
 use writer_runner::providers::{detector::Detector, openai::OpenAi, phrasly::Phrasly};
 use writer_runner::redis::Redis;
+use writer_runner::web::laravel::Laravel;
 
 /// One slot, and a Phrasly that takes a second to refuse (400: no retry, so
 /// one stage is one call). Its own database: ownership.rs makes a smaller
@@ -64,7 +65,9 @@ async fn setup(name: &str) -> Option<(Arc<Ctx>, MockServer)> {
         redis: Redis::connect(&cfg).await.expect("redis"),
         openai: OpenAi::new(http.clone(), &cfg),
         phrasly: Phrasly::new(http.clone(), &cfg),
-        detector: Detector::new(http, &cfg),
+        detector: Detector::new(http.clone(), &cfg),
+        laravel: Arc::new(Laravel::new(http, &cfg)),
+        stops: tokio::sync::watch::Sender::new(()),
         caps: Caps::from_config(&cfg),
         cfg,
     };
@@ -152,4 +155,30 @@ async fn a_paused_run_gives_its_slot_to_another() {
     db::set_run_status(&ctx.db, 1, "running").await.unwrap();
     paused.await.unwrap();
     assert_eq!(calls(&phrasly).await, 3, "and it goes on when the run does");
+}
+
+#[tokio::test]
+async fn a_stopped_run_lets_its_waiting_games_go_at_once() {
+    let Some((ctx, phrasly)) = setup("wr_stop_now").await else { return };
+    run_of(&ctx, 1, &[1, 2, 3]).await;
+    // Never started: still on research. Draft 3 has a finished stage behind it.
+    sqlx::query("UPDATE description_drafts SET stage_running = 0 WHERE id = 2").execute(&ctx.db).await.unwrap();
+    let first = start(&ctx, 1, 1);
+    first_call(&phrasly).await;
+    let c = ctx.clone();
+    let two = tokio::spawn(async move { pipeline::run(&c, 2, 0, false, Some(1), false).await });
+    let three = start(&ctx, 1, 3);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    db::set_run_status(&ctx.db, 1, "cancelled").await.unwrap();
+    ctx.stops.send_replace(());
+    // The first game still holds the only slot.
+    two.await.unwrap();
+    three.await.unwrap();
+    assert!(!first.is_finished(), "they did not wait for its call");
+
+    assert_eq!(draft(&ctx, 2).await, ("waiting".into(), "".into()), "not written, and nothing wrong with it");
+    assert_eq!(draft(&ctx, 3).await.0, "attention");
+    first.await.unwrap();
+    assert_eq!(calls(&phrasly).await, 1);
 }

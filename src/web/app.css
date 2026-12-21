@@ -1,5 +1,7 @@
 /* From Danny's mockup ("batch review mockup (32)"), minus what later phases add. */
 * { box-sizing: border-box; }
+/* A display of its own (.btn) would otherwise win over the attribute. */
+[hidden] { display: none !important; }
 body { margin: 0; font: 14px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; background: #f4f5f7; color: #18181b; }
 .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 20px 80px; }
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
@@ -87,3 +89,37 @@ dialog .foot { display: flex; gap: 8px; margin-top: 20px; }
 .toast.show { opacity: 1; }
 @media (max-width: 700px) { .wrap { padding: 14px 10px 60px; } }
 @media (prefers-reduced-motion: reduce) { .dot.s i { animation: none; } }
+
+/* Generate */
+.tip { color: #6b7280; margin: 0 0 14px; }
+.selbar { display: flex; align-items: center; gap: 7px; background: #f1effc; border: 1px solid #cfc8f5; border-radius: 10px; padding: 12px 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.selbar label { font-weight: 700; white-space: nowrap; }
+.selbar label.f95 { color: #c8302a; }
+.dd { position: relative; }
+.ddb { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 208px; background: #fff; border: 1px solid #d4d4d8; border-radius: 8px; padding: 8px 12px; font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap; color: #18181b; }
+.ddb span { overflow: hidden; text-overflow: ellipsis; }
+.dd.f95 .ddb { width: 236px; border: 2px solid #c8302a; color: #c8302a; font-weight: 600; padding: 7px 11px; }
+.ddm { display: none; position: absolute; top: calc(100% + 4px); left: 0; width: min(400px, calc(100vw - 40px)); background: #fff; border: 1px solid #d4d4d8; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, .16); padding: 8px; z-index: 7; }
+.dd.open .ddm { display: block; }
+.ddm input[type=text] { width: 100%; border: 1px solid #d4d4d8; border-radius: 7px; padding: 7px 9px; font: inherit; margin-bottom: 6px; }
+.ddl { max-height: 260px; overflow: auto; }
+.ddl label { display: flex; gap: 8px; align-items: center; padding: 6px; border-radius: 6px; font-weight: 500; cursor: pointer; }
+.ddl label:hover { background: #f4f4f5; }
+.ddl .n { overflow: hidden; text-overflow: ellipsis; }
+.ddl .cnt { color: #6b7280; margin-left: auto; font-size: 12px; }
+.ddl .cnt.z { color: #b91c1c; font-weight: 700; }
+.gen { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.gn { border: 1px solid #d4d4d8; background: #fff; border-radius: 8px; padding: 7px; font: inherit; font-weight: 600; cursor: pointer; }
+.gn.on { background: #18181b; color: #fff; border-color: #18181b; }
+.btn.go { background: #15803d; border-color: #15803d; color: #fff; }
+.btn.go:hover { background: #166534; }
+.btn:disabled { opacity: .55; cursor: default; }
+.gen .btn { min-width: 236px; display: inline-flex; flex-direction: column; align-items: center; line-height: 1.25; padding: 5px 12px; }
+.gen small { font-weight: 500; font-size: 11px; }
+.runbar { display: none; align-items: center; gap: 12px; background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; white-space: nowrap; }
+.runbar.show { display: flex; }
+.track { flex: 1; height: 8px; background: #e4e4e7; border-radius: 999px; overflow: hidden; }
+.fill { height: 100%; width: 0; background: #15803d; border-radius: 999px; transition: width .3s; }
+.pct { font-variant-numeric: tabular-nums; }
+.ask { width: min(460px, calc(100vw - 32px)); }
+.ask p { margin: 10px 0 0; }

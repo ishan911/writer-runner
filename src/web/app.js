@@ -6,12 +6,13 @@ const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const tb = $("tb"), pop = $("pop"), view = $("view");
 const PAGE = 100; // rows drawn at once; the filters and counts are over all of them
 
-let rows = [], limits = {}, filter = "all", sortKey = null, sortDown = true, shown = PAGE, pinned = null;
+let rows = [], batch = null, limits = {}, filter = "all", sortKey = null, sortDown = true, shown = PAGE, pinned = null;
 const open = new Set(); // rows whose tags are unfolded
 let cache = new Map(); // "text:1" / "screenshots:1" → a promise; emptied on refresh
 
-async function api(path) {
-  const res = await fetch(path);
+async function api(path, body) {
+  // The header is what tells the server this page is asking (own_page, mod.rs).
+  const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Writer-Page": "1" }, body: JSON.stringify(body) });
   if (res.status === 401) {
     toast("You have been logged out. Opening the admin…");
     setTimeout(() => (location.href = document.body.dataset.login), 1200);
@@ -44,8 +45,10 @@ async function load() {
   try {
     const d = await api("/api/rows");
     rows = d.rows;
+    order();
     limits = d.limits;
     cache = new Map();
+    drawn.clear();
     render();
     return true;
   } catch (e) {
@@ -56,6 +59,13 @@ async function load() {
     $("refresh").disabled = false;
   }
 }
+
+/** Being written on top, then the newest text first; a row stays put while it is written. */
+function order() {
+  const busy = (r) => (isBusy(r) ? 1 : 0);
+  rows.sort((a, b) => busy(b) - busy(a) || (a.at < b.at ? 1 : a.at > b.at ? -1 : b.id - a.id));
+}
+const isBusy = (r) => r.status === "running" || r.status === "queued";
 
 // ---- which rows, in which order ------------------------------------------
 
@@ -68,7 +78,7 @@ const KEYS = {
 
 function visible() {
   const list = rows.filter(FILTERS[filter]);
-  if (!sortKey) return list; // newest first, as the server sent them
+  if (!sortKey) return list; // as order() left them
   const key = KEYS[sortKey];
   return list.sort((a, b) => {
     const x = key(a), y = key(b);
@@ -119,6 +129,7 @@ function row(r) {
   // Why a finished text is not under Clean, which nothing else on the row says in words.
   const why = r.status === "ready" && r.problem ? `<div class="dim">${esc(r.problem)}</div>` : "";
   const tagLine = (name, count, cls) => `<button class="p ${cls}" data-do="tags" aria-expanded="${open.has(r.id)}"><span>${name}</span><span>${count}</span></button>`;
+  const label = r.status === "running" ? `${esc(r.label)} <span class="pct" data-pct="${r.id}">${percent(r)}%</span>` : esc(r.label);
   return `<tr class="row ${r.status}" data-id="${r.id}">
     <td><div class="game">${cover}<div><div class="gname" title="${esc(r.game)}">${esc(r.game)}</div><div class="dim">${esc([r.engine, when(r.at)].filter(Boolean).join(" · "))}</div></div></div></td>
     <td>${progress(r)}</td>
@@ -127,8 +138,8 @@ function row(r) {
     <td>${quality}</td>
     <td><div class="stack tg">${tagLine("Added", r.added.length, "")}${tagLine("Suggested", "+" + r.suggested.length, "dash")}${tagLine("Total", n, low ? "bad" : "good")}</div></td>
     <td><button class="num ${r.shots ? "" : "bad"}" data-pop="screenshots" aria-label="${r.shots} screenshots, show them">${r.shots}</button></td>
-    <td><span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span></td>
-    <td><span class="pill ${state}">${esc(r.label)}</span>${why}</td>
+    <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span>`}</td>
+    <td><span class="pill ${state}">${label}</span>${why}</td>
     <td><button class="btn sm" data-do="view">View</button></td></tr>` + (open.has(r.id) ? `<tr class="detail"><td colspan="10">${chips(r)}</td></tr>` : "");
 }
 
@@ -137,9 +148,26 @@ function chips(r) {
   return `<div class="chips"><b>Added</b>${list(r.added, "")}<b>Suggested</b>${list(r.suggested, "sg")}</div>`;
 }
 
+/** The rows on screen, kept while their HTML is the same: a batch changes a few
+ *  at a time, and drawing all of them again would reload every picture. */
+const drawn = new Map();
+
+function nodes(r) {
+  const html = row(r).replace(/(data-pct="\d+">)\d+/, "$1"); // the ticking number is not a change
+  const old = drawn.get(r.id);
+  if (old && old.html === html) return old.els;
+  const t = document.createElement("template");
+  t.innerHTML = row(r);
+  const els = [...t.content.children];
+  drawn.set(r.id, { html, els });
+  return els;
+}
+
 function render() {
   const list = visible();
-  tb.innerHTML = list.slice(0, shown).map(row).join("") || `<tr><td colspan="10" class="none">Nothing here.</td></tr>`;
+  const els = list.slice(0, shown).flatMap(nodes);
+  if (!els.length) tb.innerHTML = `<tr><td colspan="10" class="none">Nothing here.</td></tr>`;
+  else if (els.length !== tb.children.length || els.some((e, i) => tb.children[i] !== e)) tb.replaceChildren(...els);
   $("more").hidden = list.length <= shown;
   $("more").textContent = `Show ${Math.min(PAGE, list.length - shown)} more`;
   for (const t of document.querySelectorAll(".tab")) {
@@ -151,7 +179,7 @@ function render() {
     th.classList.toggle("on", on);
     th.ariaSort = on ? (sortDown ? "descending" : "ascending") : "none";
   }
-  const busy = rows.filter((r) => r.status === "running" || r.status === "queued").length;
+  const busy = rows.filter(isBusy).length;
   $("sub").textContent = `${rows.length} ${rows.length === 1 ? "game" : "games"} on this page${busy ? `, ${busy} still being written` : ""}.`;
 }
 
@@ -227,6 +255,8 @@ function hide() {
   show.btn = pinned = null;
   pop.classList.remove("show");
   tb.querySelectorAll(".num.on").forEach((e) => e.classList.remove("on"));
+  if (late) render();
+  late = false;
 }
 
 tb.addEventListener("mouseover", (e) => {
@@ -332,6 +362,233 @@ $("more").addEventListener("click", () => {
 });
 $("refresh").addEventListener("click", async () => {
   hide();
+  loadStart();
   if (await load()) toast("Game data refreshed");
 });
-load();
+
+// ---- live: rows and the batch as they change --------------------------------
+
+let late = false; // rows changed under an open pop-up: drawn when it closes
+let source = null;
+const since = new Map(); // row → [stage, when this page first saw it there]
+
+function live() {
+  source = new EventSource("/api/live");
+  source.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    if (d.rows.length || d.gone.length) {
+      const gone = new Set([...d.gone, ...d.rows.map((r) => r.id)]);
+      rows = rows.filter((r) => !gone.has(r.id)).concat(d.rows);
+      for (const r of d.rows) cache.delete("text:" + r.id);
+      order();
+      if (pop.classList.contains("show")) late = true;
+      else render();
+    }
+    progressBar(d.batch);
+  };
+  source.onerror = () => {
+    // A dropped line is opened again by the browser; a refusal is not. Asking
+    // for the rows then says why (logged out, or the runner restarting).
+    if (source.readyState !== EventSource.CLOSED) return;
+    setTimeout(async () => (await load()) ? live() : setTimeout(live, 10000), 3000);
+  };
+}
+
+/** How far one game is, from how long each step usually takes. */
+function percent(r) {
+  const usual = batch ? batch.typical : [75000, 10000, 5000, 12000];
+  const all = usual.reduce((a, b) => a + b, 0);
+  let s = since.get(r.id);
+  if (!s || s[0] !== r.stage) since.set(r.id, (s = [r.stage, Date.now()]));
+  const before = usual.slice(0, r.stage).reduce((a, b) => a + b, 0);
+  // Never full before the step is: a slow one waits at 95% of its share.
+  return Math.floor((100 * (before + Math.min(Date.now() - s[1], usual[r.stage] * 0.95))) / all);
+}
+
+const duration = (ms) => (ms < 60000 ? "less than a minute" : `about ${Math.round(ms / 60000)} min`);
+
+function progressBar(b) {
+  const was = batch;
+  batch = b;
+  const on = b && (b.status === "running" || b.status === "paused" || b.busy > 0);
+  $("runbar").classList.toggle("show", !!on);
+  syncGenerate();
+  if (on) {
+    const stopping = b.status === "cancelled";
+    $("runtxt").textContent = stopping ? `Stopping: ${b.busy} still finishing` : `Writing ${b.done} of ${b.total}`;
+    $("runfill").style.width = (100 * b.done) / Math.max(1, b.total) + "%";
+    $("runleft").textContent = stopping ? "" : duration(b.left_ms) + " left";
+    $("runstop").hidden = stopping;
+    return;
+  }
+  // Only a batch this page saw going, not one that ended yesterday.
+  if (b && was && was.id === b.id && was.busy > 0) {
+    toast(b.status === "cancelled" ? `Stopped. ${b.total - b.written} not written.` : `Batch finished: ${b.written} of ${b.total} written`);
+    loadStart();
+  }
+}
+
+setInterval(() => {
+  for (const el of tb.querySelectorAll("[data-pct]")) {
+    const r = rows.find((x) => x.id === +el.dataset.pct);
+    if (r && r.status === "running") el.textContent = percent(r) + "%";
+  }
+}, 1000);
+
+// ---- Generate ---------------------------------------------------------------
+
+let info = null, howMany = 50, sending = false;
+const picked = new Map(); // game id → game, from both lists
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const money = (n) => "$" + (n * info.cost_per_game).toFixed(2);
+
+async function loadStart() {
+  try {
+    info = await api("/api/start");
+  } catch (e) {
+    info = { problem: e.message };
+  }
+  syncGenerate();
+}
+
+function syncGenerate() {
+  const n = picked.size;
+  for (const b of document.querySelectorAll(".gn")) b.classList.toggle("on", !n && +b.dataset.n === howMany);
+  if (!info) return;
+  const take = n || Math.min(howMany, info.waiting || 0);
+  const writing = batch && (batch.status === "running" || batch.status === "paused");
+  $("genMain").textContent = n ? `Generate ${plural(n, "selected text", "selected texts")}` : `Generate ${take} texts`;
+  const few = [...picked.values()].filter((g) => g.shots < info.min_screenshots).length;
+  $("genNote").textContent = info.problem ? info.problem
+    : writing ? "A batch is being written"
+    : !take ? `No games waiting with ${info.min_screenshots} or more screenshots`
+    : `About ${money(take)}` + (n ? (few ? `, ${few} under ${info.min_screenshots} screenshots` : ", only the ones ticked") : `, minimum ${info.min_screenshots} screenshots`);
+  $("genGo").disabled = !!info.problem || writing || !take || sending;
+}
+
+/** Yes or no in a dialog of the page's own. */
+function ask(title, lines, yes) {
+  const box = $("ask");
+  box.innerHTML = `<h2>${esc(title)}</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join("")}<div class="foot"><button class="btn go" data-yes>${esc(yes)}</button><button class="btn" data-no>Cancel</button></div>`;
+  box.showModal();
+  return new Promise((done) => {
+    box.onclick = (e) => {
+      if (e.target.closest("[data-yes]")) box.close("yes");
+      else if (e.target === box || e.target.closest("[data-no]")) box.close("no");
+    };
+    box.returnValue = "";
+    box.onclose = () => done(box.returnValue === "yes");
+  });
+}
+
+$("genGo").addEventListener("click", async () => {
+  const games = [...picked.values()];
+  const n = games.length || Math.min(howMany, info.waiting);
+  const again = games.filter((g) => g.has_text);
+  const big = n > info.ask_over;
+  const lines = [];
+  if (big) lines.push(`This writes ${n} games and costs about ${money(n)}.`);
+  if (again.length) lines.push(`${plural(again.length, "game already has", "games already have")} a text here, which will be replaced: ${again.slice(0, 5).map((g) => g.name).join(", ")}${again.length > 5 ? "…" : ""}`);
+  if (lines.length && !(await ask(`Generate ${plural(n, "text", "texts")}?`, lines, "Generate"))) return;
+  sending = true;
+  syncGenerate();
+  try {
+    const run = await api("/api/runs", { count: games.length ? null : n, games: games.map((g) => g.id), confirmed: big });
+    toast(`Started writing ${plural(run.total, "game", "games")}`);
+    picked.clear();
+    lists.forEach((l) => l.draw());
+    filter = "all";
+    render();
+  } catch (e) {
+    toast(e.message);
+  }
+  sending = false;
+  syncGenerate();
+});
+
+$("runstop").addEventListener("click", async () => {
+  $("runstop").disabled = true;
+  try {
+    await api(`/api/runs/${batch.id}/stop`, {});
+    toast("Stopping. Games already being worked on finish their step.");
+  } catch (e) {
+    toast(e.message);
+  }
+  $("runstop").disabled = false;
+});
+
+for (const b of document.querySelectorAll(".gn")) {
+  b.addEventListener("click", () => {
+    howMany = +b.dataset.n;
+    picked.clear();
+    lists.forEach((l) => l.draw());
+    syncGenerate();
+  });
+}
+
+/** One of the two pickers: the server searches, ticks stay across searches. */
+function picker(id, list, placeholder) {
+  const dd = $(id), btn = dd.querySelector(".ddb"), input = dd.querySelector("input"), box = dd.querySelector(".ddl");
+  let games = [], asked = 0, timer;
+  const draw = () => {
+    const mine = [...picked.values()].filter((g) => g.list === list);
+    btn.querySelector("span").textContent = mine.length ? plural(mine.length, "game", "games") + " selected" : placeholder;
+    // Ticked ones first, also when the search no longer finds them.
+    const show = mine.concat(games.filter((g) => !picked.has(g.id)));
+    box.innerHTML = show.map((g) => `<label><input type="checkbox" value="${g.id}"${picked.has(g.id) ? " checked" : ""}><span class="n">${esc(g.name)}${g.has_text ? ' <span class="dim">has a text</span>' : ""}${g.published ? ' <span class="dim">live</span>' : ""}</span><span class="cnt${g.shots < info.min_screenshots ? " z" : ""}">${plural(g.shots, "screenshot", "screenshots")}</span></label>`).join("") || `<p class="dim">No games found.</p>`;
+  };
+  const search = async () => {
+    const n = ++asked;
+    try {
+      const d = await api("/api/games", { list, search: input.value });
+      if (n !== asked) return; // a later search is on its way
+      games = d.games.map((g) => ({ ...g, list }));
+      draw();
+    } catch (e) {
+      if (n === asked) box.innerHTML = `<p class="dim">${esc(e.message)}</p>`;
+    }
+  };
+  btn.addEventListener("click", () => {
+    const opening = !dd.classList.contains("open");
+    closeLists();
+    if (!opening || !info) return;
+    dd.classList.add("open");
+    btn.ariaExpanded = "true";
+    if (!games.length) box.innerHTML = `<p class="dim">Loading…</p>`;
+    input.focus();
+    search();
+  });
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(search, 250);
+  });
+  box.addEventListener("change", (e) => {
+    const g = games.find((x) => x.id === +e.target.value) || picked.get(+e.target.value);
+    if (e.target.checked) picked.set(g.id, g);
+    else {
+      picked.delete(g.id);
+      if (!games.some((x) => x.id === g.id)) games.unshift(g);
+    }
+    const top = box.scrollTop;
+    btn.querySelector("span").textContent = [...picked.values()].some((x) => x.list === list) ? plural([...picked.values()].filter((x) => x.list === list).length, "game", "games") + " selected" : placeholder;
+    box.scrollTop = top;
+    syncGenerate();
+  });
+  return { draw: () => info && draw() };
+}
+
+function closeLists() {
+  for (const d of document.querySelectorAll(".dd.open")) {
+    d.classList.remove("open");
+    d.querySelector(".ddb").ariaExpanded = "false";
+  }
+}
+const lists = [picker("ddG", "main", "Search or select games..."), picker("ddF", "f95", "Search or select F95 games...")];
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".dd")) closeLists();
+});
+addEventListener("keydown", (e) => e.key === "Escape" && closeLists());
+
+loadStart();
+load().then(live);

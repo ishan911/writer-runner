@@ -2,6 +2,7 @@
 //! tests/fixtures/writer-page-cases.json, which is the one to change first.
 
 use serde_json::{Value, json};
+use writer_runner::web::batch::time_left;
 use writer_runner::web::laravel;
 use writer_runner::web::rows::{self, Facts, Limits};
 
@@ -66,4 +67,21 @@ fn signs_as_laravel_does() {
         laravel::sign(&"k".repeat(40), 7, 2_000_000_000, "POST", "/api/writer-page/x", "{\"a\":\"é\"}"),
         "605d14bf2253d84e8ab1ecdfc31104a639a44a02e84391ae40549620a00aa272"
     );
+}
+
+#[test]
+fn time_left_is_the_slowest_of_its_limits() {
+    let t = [60_000, 10_000, 5_000, 15_000];
+    let left = |games: &[(usize, i64)], slots, phrasly| time_left(games, t, slots, phrasly);
+    assert_eq!(left(&[], 20, 5), 0);
+    // One game, or as many as there are slots: one game's own time.
+    assert_eq!(left(&[(0, 0)], 20, 5), 90_000);
+    assert_eq!(left(&[(0, 0); 20], 20, 5), 90_000);
+    // More than slots: they take turns.
+    assert_eq!(left(&[(0, 0); 100], 20, 5), 450_000);
+    // Phrasly, one at a time, is what 100 games would wait for.
+    assert_eq!(left(&[(0, 0); 100], 100, 1), 500_000);
+    // It goes down while a stage runs, and not to nothing when that is slow.
+    assert_eq!(left(&[(0, 40_000), (3, 5_000)], 20, 5), 50_000);
+    assert_eq!(left(&[(0, 600_000)], 20, 5), 33_000);
 }

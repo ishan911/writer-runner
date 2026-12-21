@@ -6,6 +6,7 @@
 //! left open by forgetting a check.
 
 pub mod auth;
+pub mod batch;
 pub mod laravel;
 pub mod rows;
 
@@ -16,14 +17,19 @@ use auth::User;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use html_escape::encode_double_quoted_attribute as attr;
 use html_escape::encode_text as text;
+use futures::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Shorter is a placeholder or a typo, and whoever guesses it is an admin.
 const MIN_SECRET: usize = 32;
@@ -36,13 +42,13 @@ pub struct App {
     csp: HeaderValue,
     cfg: Arc<Config>,
     db: Pool,
-    laravel: laravel::Laravel,
+    laravel: Arc<laravel::Laravel>,
     used: auth::UsedLinks,
 }
 
 impl App {
     /// Err says why there is no page, for the log.
-    pub fn new(cfg: Arc<Config>, db: Pool, http: reqwest::Client) -> Result<Self, String> {
+    pub fn new(cfg: Arc<Config>, db: Pool, laravel: Arc<laravel::Laravel>) -> Result<Self, String> {
         let secret = cfg.str("description_writer.runner.secret").ok_or("WRITER_RUNNER_SECRET is not set")?;
         if secret.len() < MIN_SECRET {
             return Err(format!("WRITER_RUNNER_SECRET is shorter than {MIN_SECRET} characters"));
@@ -54,7 +60,7 @@ impl App {
         );
         Ok(Self {
             csp: HeaderValue::from_str(&csp).map_err(|_| "media.url is not a URL")?,
-            laravel: laravel::Laravel::new(http, &cfg),
+            laravel,
             secret: secret.to_string(),
             login_url: format!("{}/filament-admin/writer-runs", cfg.str("app.url").unwrap_or("").trim_end_matches('/')),
             used: auth::UsedLinks::default(),
@@ -81,9 +87,15 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
         .route("/api/rows", get(list))
+        .route("/api/live", get(live))
+        .route("/api/start", get(start))
+        .route("/api/games", post(games))
+        .route("/api/runs", post(generate))
+        .route("/api/runs/{id}/stop", post(stop))
         .route("/api/drafts/{id}/text", get(draft_text))
         .route("/api/drafts/{id}/screenshots", get(draft_screenshots))
         .fallback(|| async { (StatusCode::NOT_FOUND, message("Not found", "There is no such page.", None)) })
+        .layer(middleware::from_fn(own_page))
         .layer(middleware::from_fn_with_state(app.clone(), signed_in))
         // After the layer, so outside it.
         .route("/auth", get(login))
@@ -128,6 +140,18 @@ async fn signed_in(State(app): State<Arc<App>>, mut req: Request, next: Next) ->
         }
         None => (StatusCode::UNAUTHORIZED, message("Please log in", "This page opens from the admin.", Some(&app.login_url))).into_response(),
     }
+}
+
+/// A change only from this page. SameSite=Lax still sends the cookie on a post
+/// from another bestfreesexgames.com subdomain; a header of our own cannot be
+/// set from another origin without a CORS answer, which is never given here.
+async fn own_page(req: Request, next: Next) -> Response {
+    let ours = req.headers().contains_key("x-writer-page")
+        && req.headers().get("sec-fetch-site").is_none_or(|v| v == "same-origin");
+    if req.method().is_safe() || ours {
+        return next.run(req).await;
+    }
+    (StatusCode::FORBIDDEN, Json(json!({"error": "Only the writer page can do this."}))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -178,8 +202,11 @@ impl From<anyhow::Error> for Failed {
 
 impl IntoResponse for Failed {
     fn into_response(self) -> Response {
+        if let Some(no) = self.0.downcast_ref::<laravel::Refused>() {
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": no.0}))).into_response();
+        }
         tracing::error!(error = %format!("{:#}", self.0), "page request failed");
-        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "The server could not read that. Try again."}))).into_response()
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "The server could not do that. Try again."}))).into_response()
     }
 }
 
@@ -210,6 +237,106 @@ async fn draft_text(State(app): State<Arc<App>>, Extension(user): Extension<User
 
 async fn draft_screenshots(State(app): State<Arc<App>>, Path(id): Path<u32>) -> Result<Json<Vec<rows::Shot>>, Failed> {
     Ok(Json(rows::screenshots(&app.db, &app.cfg, id.into()).await?))
+}
+
+async fn start(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/start").await?))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    list: String,
+    #[serde(default)]
+    search: String,
+}
+
+async fn games(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(q): Json<Search>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.post(user.uid, "/api/writer-page/games", json!({"list": q.list, "search": q.search})).await?))
+}
+
+#[derive(Deserialize)]
+struct Generate {
+    count: Option<u32>,
+    #[serde(default)]
+    games: Vec<u32>,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+/// Paid work: Laravel checks who, how many and which, and opens the batch.
+async fn generate(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(g): Json<Generate>) -> Result<Json<Value>, Failed> {
+    let run = app.laravel.post(user.uid, "/api/writer-page/runs", json!({"count": g.count, "games": g.games, "confirmed": g.confirmed})).await?;
+    let id = run["run"].as_i64().context("no run in Laravel's answer")?;
+    tracing::info!(run = id, total = %run["total"], user = user.uid, "batch opened");
+    // Not in this request: it goes on for as long as games wait for a slot.
+    tokio::spawn(batch::fill(app.laravel.clone(), id));
+    Ok(Json(run))
+}
+
+async fn stop(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
+    tracing::info!(run = id, user = user.uid, "stop asked");
+    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/runs/{id}/stop"), json!({})).await?))
+}
+
+/// How often an open page's changes are looked for.
+const TICK: Duration = Duration::from_secs(2);
+/// An open page asks again after this, which is when a login that has run out
+/// is noticed.
+const STREAM_TICKS: u32 = 900;
+
+/// The rows that changed and how far the batch is, pushed to the page. The
+/// first message holds every row, so nothing between the page's own load and
+/// this is missed.
+async fn live(State(app): State<Arc<App>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    struct Seen {
+        app: Arc<App>,
+        rows: HashMap<i64, rows::Row>,
+        mark: String,
+        batch: Option<batch::Batch>,
+        tick: u32,
+    }
+    let seen = Seen { app, rows: HashMap::new(), mark: String::new(), batch: None, tick: 0 };
+    let changes = futures::stream::unfold(seen, |mut s| async move {
+        while s.tick < STREAM_TICKS {
+            if s.tick > 0 {
+                tokio::time::sleep(TICK).await;
+            }
+            s.tick += 1;
+            match changes(&s.app, &mut s.rows, &mut s.mark, &mut s.batch).await {
+                Ok(Some(v)) => return Some((Ok(Event::default().data(v.to_string())), s)),
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "live rows failed"),
+            }
+        }
+        None
+    });
+    // Under Cloudflare's 100 seconds of silence.
+    Sse::new(changes).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
+}
+
+async fn changes(app: &App, known: &mut HashMap<i64, rows::Row>, mark: &mut String, last: &mut Option<batch::Batch>) -> anyhow::Result<Option<Value>> {
+    let batch = batch::current(&app.db, &app.cfg).await?;
+    let now = rows::mark(&app.db).await?;
+    let (mut changed, mut gone) = (vec![], vec![]);
+    if now.is_none() || now.as_deref() != Some(mark.as_str()) {
+        *mark = now.unwrap_or_default();
+        let limits = rows::Limits::read(&app.db, &app.cfg).await?;
+        let mut all: HashMap<i64, rows::Row> = rows::all(&app.db, &app.cfg, &limits).await?.into_iter().map(|r| (r.id, r)).collect();
+        gone = known.keys().filter(|id| !all.contains_key(id)).copied().collect();
+        known.retain(|id, _| all.contains_key(id));
+        for (id, r) in all.drain() {
+            if known.get(&id) != Some(&r) {
+                changed.push(serde_json::to_value(&r)?);
+                known.insert(id, r);
+            }
+        }
+    }
+    if changed.is_empty() && gone.is_empty() && *last == batch {
+        return Ok(None);
+    }
+    let out = json!({"rows": changed, "gone": gone, "batch": batch});
+    *last = batch;
+    Ok(Some(out))
 }
 
 fn message(title: &str, body: &str, login_url: Option<&str>) -> Html<String> {

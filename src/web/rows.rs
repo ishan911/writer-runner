@@ -9,6 +9,7 @@
 use crate::config::{as_int, truthy};
 use crate::db::{Pool, int_col, json_col, settings};
 use crate::php;
+use crate::pipeline::CANCELLED;
 use crate::writer::settings::Settings;
 use crate::writer::{meta, text};
 use anyhow::Result;
@@ -118,7 +119,7 @@ pub fn meta_problem(description: &str, activity: &Value, l: &Limits) -> String {
         .into()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Row {
     pub id: i64,
     pub game_id: i64,
@@ -172,9 +173,30 @@ const GAME: &str = "App\\Models\\Game";
 /// The drafts the page shows: everything with a text or a stage running. An
 /// approved one stays until its game is published, then its review is over; a
 /// deleted game's draft and one only picked in Content Writer are left out.
+/// `w`: the drafts of a batch that no slot has taken yet.
 const SHOWN: &str = "g.deleted_at IS NULL
     AND (d.status NOT IN ('approved', 'translated') OR g.published_at IS NULL)
-    AND (d.status <> 'waiting' OR COALESCE(d.final_text, '') <> '' OR COALESCE(d.text_step1, '') <> '')";
+    AND (d.status <> 'waiting' OR COALESCE(d.final_text, '') <> '' OR COALESCE(d.text_step1, '') <> '' OR w.draft_id IS NOT NULL)";
+
+/// Differs when a draft or a batch changed; None while something changed in
+/// the last seconds, as the times are whole seconds. Cheap, so a page left open
+/// does not read every draft every two seconds. A tag put on a game elsewhere is
+/// not in it: that is what Refresh is for.
+pub async fn mark(db: &Pool) -> Result<Option<String>> {
+    let r = sqlx::query(
+        "SELECT CAST(MAX(d.updated_at) AS CHAR) at, COUNT(*) n,
+                (SELECT CONCAT_WS('/', MAX(i.updated_at), COUNT(*), SUM(i.status = 'queued')) FROM writer_run_items i) items
+         FROM description_drafts d",
+    )
+    .fetch_one(db)
+    .await?;
+    let at: Option<String> = r.try_get("at")?;
+    let recent = (chrono::Utc::now() - chrono::TimeDelta::seconds(4)).format("%Y-%m-%d %H:%M:%S").to_string();
+    if at.as_deref().is_some_and(|a| a >= recent.as_str()) {
+        return Ok(None);
+    }
+    Ok(Some(format!("{at:?} {:?} {:?}", int_col(&r, "n")?, r.try_get::<Option<String>, _>("items")?)))
+}
 
 pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<Vec<Row>> {
     let (base, disk) = (cfg.str("media.url").unwrap_or(""), cfg.str("media.disk").unwrap_or(""));
@@ -219,15 +241,22 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
                 CAST(COALESCE(d.finished_at, d.updated_at, d.created_at) AS CHAR) AS at,
-                g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
+                d.error, w.draft_id IS NOT NULL AS queued, g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
          FROM description_drafts d JOIN games g ON g.id = d.game_id LEFT JOIN engines e ON e.id = g.engine_id
+         LEFT JOIN (SELECT DISTINCT i.draft_id FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
+                    WHERE i.status = 'queued' AND r.status IN ('running', 'paused')) w ON w.draft_id = d.id
          WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];
     // Audited: SHOWN is a constant above.
     for r in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await? {
         let game_id = int_col(&r, "game_id")?.unwrap_or(0);
-        let status: String = r.try_get("status")?;
+        let mut status: String = r.try_get("status")?;
+        // In a batch and not started: Laravel calls the claimed ones Running.
+        if int_col(&r, "queued")?.unwrap_or(0) != 0 {
+            status = "queued".into();
+        }
+        let busy = matches!(status.as_str(), "queued" | "running");
         let tags = on_game.get(&game_id).cloned().unwrap_or_default();
         let (added, suggested) = chips(&tags, &json_col(&r, "meta_tags"));
         let body: Option<String> = r.try_get("body")?;
@@ -257,8 +286,12 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             game_id,
             game: r.try_get("game")?,
             engine: r.try_get::<Option<String>, _>("engine")?.unwrap_or_default(),
-            at: r.try_get::<Option<String>, _>("at")?.map(|t| format!("{}Z", t.replacen(' ', "T", 1))).unwrap_or_default(),
-            label: label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
+            // While it runs this changes with every note; the page shows no time then.
+            at: r.try_get::<Option<String>, _>("at")?.filter(|_| !busy).map(|t| format!("{}Z", t.replacen(' ', "T", 1))).unwrap_or_default(),
+            label: match r.try_get::<Option<String>, _>("error")? {
+                Some(e) if status == "attention" && e == CANCELLED => "Stopped part-way".into(),
+                _ => label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
+            },
             status: match status.as_str() {
                 "approved" | "translated" => "sent",
                 "running" => "running",

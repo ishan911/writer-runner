@@ -13,13 +13,28 @@
     <div class="who"><b>{{site}}</b><span>{{user}}</span></div>
   </header>
 
+  <p class="tip">Select games to start. Picking games sends no requests and uses no credits.</p>
+  <div class="selbar">
+    <label for="qG">Select Games</label>
+    <div class="dd" id="ddG"><button class="ddb" aria-expanded="false"><span>Search or select games...</span><b>&#8964;</b></button>
+      <div class="ddm"><input type="text" id="qG" placeholder="Search games" autocomplete="off"><div class="ddl"></div></div></div>
+    <label class="f95" for="qF">F95 Games</label>
+    <div class="dd f95" id="ddF"><button class="ddb" aria-expanded="false"><span>Search or select F95 games...</span><b>&#8964;</b></button>
+      <div class="ddm"><input type="text" id="qF" placeholder="Search F95 games" autocomplete="off"><div class="ddl"></div></div></div>
+    <span class="gen" id="gen">
+      <button class="gn" data-n="10">10</button><button class="gn" data-n="25">25</button><button class="gn" data-n="50">50</button><button class="gn" data-n="100">100</button><button class="gn" data-n="500">500</button>
+      <button class="btn go" id="genGo" disabled><span id="genMain">Generate</span><small id="genNote">Loading…</small></button>
+    </span>
+    <span class="spacer"></span>
+    <button class="btn" id="refresh">&#8635; Refresh Game Data</button>
+  </div>
+  <div class="runbar" id="runbar"><b id="runtxt"></b><div class="track"><div class="fill" id="runfill"></div></div><span class="dim" id="runleft"></span><button class="btn sm" id="runstop">Stop</button></div>
+
   <div class="toolbar" id="tabs">
     <button class="tab on" data-f="all">All <b></b></button>
     <button class="tab" data-f="clean">Clean <b></b></button>
     <button class="tab" data-f="flag">Flagged as AI <b></b></button>
     <button class="tab" data-f="sent">Sent to game approval <b></b></button>
-    <span class="spacer"></span>
-    <button class="btn" id="refresh">&#8635; Refresh Game Data</button>
   </div>
 
   <div class="card">
@@ -35,6 +50,7 @@
 </div>
 <div class="pop" id="pop"></div>
 <dialog id="view"></dialog>
+<dialog id="ask" class="ask"></dialog>
 <div class="toast" id="toast" role="status"></div>
 <script src="/app.js?v={{version}}"></script>
 </body>

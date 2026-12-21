@@ -17,6 +17,7 @@ use writer_runner::providers::detector::Detector;
 use writer_runner::providers::openai::OpenAi;
 use writer_runner::providers::phrasly::Phrasly;
 use writer_runner::redis::{Command, Redis};
+use writer_runner::web::laravel::Laravel;
 use writer_runner::{db, pipeline, web};
 
 #[derive(Parser, Debug)]
@@ -70,7 +71,9 @@ async fn main() -> Result<()> {
         redis: Redis::connect(&cfg).await.context("connecting to Redis")?,
         openai: OpenAi::new(http.clone(), &cfg),
         phrasly: Phrasly::new(http.clone(), &cfg),
-        detector: Detector::new(http, &cfg),
+        detector: Detector::new(http.clone(), &cfg),
+        laravel: Arc::new(Laravel::new(http, &cfg)),
+        stops: tokio::sync::watch::Sender::new(()),
         caps,
         cfg: cfg.clone(),
     });
@@ -116,7 +119,7 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
     // Beside the queue, never in its way: a page that cannot start (no secret,
     // port taken) is logged and the stages run on. It answers until the process
     // ends, so the page also works while a restart waits for stages in flight.
-    match web::App::new(ctx.cfg.clone(), ctx.db.clone(), reqwest::Client::builder().user_agent(concat!("writer-runner/", env!("CARGO_PKG_VERSION"))).build()?) {
+    match web::App::new(ctx.cfg.clone(), ctx.db.clone(), ctx.laravel.clone()) {
         Ok(app) => match listen.as_deref().or(ctx.cfg.str("description_writer.runner.listen")) {
             Some(addr) => {
                 let addr = addr.to_string();
@@ -129,6 +132,10 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
             None => tracing::info!("web page off: no listen address (WRITER_RUNNER_LISTEN)"),
         },
         Err(why) => tracing::info!("web page off: {why}"),
+    }
+
+    if let Err(e) = web::batch::resume(&ctx.db, ctx.laravel.clone()).await {
+        tracing::error!(error = %format!("{e:#}"), "looking for unfinished batches failed");
     }
 
     let mut tasks = JoinSet::new();
@@ -180,7 +187,10 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
                 };
                 match cmd.run_id {
                     Some(run) => match db::set_run_status(&ctx.db, run, status).await {
-                        Ok(n) => tracing::info!(run, status, changed = n, "run status"),
+                        Ok(n) => {
+                            tracing::info!(run, status, changed = n, "run status");
+                            ctx.stops.send_replace(());
+                        }
                         Err(e) => tracing::error!(run, error = %e, "run status change failed"),
                     },
                     None => tracing::warn!(op, "no run_id"),

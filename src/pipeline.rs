@@ -14,6 +14,7 @@ use crate::providers::openai::{ChatOptions, OpenAi};
 use crate::providers::phrasly::{self, Phrasly};
 use crate::providers::{CallError, StageUsage};
 use crate::redis::{LiveBuffer, Redis, partial_json_string};
+use crate::web::laravel::Laravel;
 use crate::writer::prompts::{self as p, Fragments};
 use crate::writer::settings::Settings;
 use crate::writer::{guard, meta, phrases, text};
@@ -21,7 +22,7 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 /// Everything a stage needs, shared by every task.
 pub struct Ctx {
@@ -32,6 +33,10 @@ pub struct Ctx {
     pub phrasly: Phrasly,
     pub detector: Detector,
     pub caps: Caps,
+    pub laravel: Arc<Laravel>,
+    /// Told when a run is paused or stopped, so drafts waiting for a slot look
+    /// again at once instead of when one frees up, minutes later.
+    pub stops: watch::Sender<()>,
 }
 
 /// Concurrency caps. `stages` bounds the drafts in flight; the others bound
@@ -182,6 +187,8 @@ pub async fn run(ctx: &Ctx, draft_id: i64, mut stage: i64, mut fresh: bool, run_
 async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSemaphorePermit>> {
     let stages = ctx.caps.stages.clone();
     let Some(run) = run_id else { return Ok(Some(stages.acquire_owned().await?)) };
+    // Before the first read of the status, so a stop in between is not missed.
+    let mut stopped = ctx.stops.subscribe();
     loop {
         match db::run_status(&ctx.db, run).await?.as_deref() {
             Some("cancelled") => return Ok(None),
@@ -191,7 +198,10 @@ async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSema
             }
             _ => {}
         }
-        let permit = stages.clone().acquire_owned().await?;
+        let permit = tokio::select! {
+            p = stages.clone().acquire_owned() => p?,
+            _ = stopped.changed() => continue,
+        };
         // Paused or cancelled while it waited: the slot goes back (dropped)
         // and the loop above decides.
         if !matches!(db::run_status(&ctx.db, run).await?.as_deref(), Some("paused" | "cancelled")) {
@@ -200,6 +210,9 @@ async fn slot(ctx: &Ctx, run_id: Option<i64>) -> anyhow::Result<Option<OwnedSema
     }
 }
 
+/// `error` of a draft its run was stopped under; the page's label looks for it.
+pub const CANCELLED: &str = "The run was cancelled.";
+
 /// One stage. Ok(Some(next)) when the chain goes on.
 async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Option<i64>, single: bool) -> anyhow::Result<Option<i64>> {
     let Some(_permit) = slot(ctx, run_id).await? else {
@@ -207,8 +220,15 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
         if let Some(run) = run_id
             && still_running(ctx, draft_id, stage).await?
         {
-            db::activity(&ctx.db, draft_id, stage, "failed", None, Some("The run was cancelled."), None).await;
-            unless_lost(attention(ctx, draft_id, stage, "error", Some("The run was cancelled.")).await)?;
+            if stage == 0 {
+                // Nothing was started, so nothing went wrong: back to "not
+                // written", and Laravel's next batch may take the game again.
+                db::activity(&ctx.db, draft_id, stage, "note", None, Some("Stopped before it started."), None).await;
+                unless_lost(db::update_draft(&ctx.db, draft_id, stage, &[("status", json!("waiting")), ("stage_running", Value::Null)]).await)?;
+            } else {
+                db::activity(&ctx.db, draft_id, stage, "failed", None, Some(CANCELLED), None).await;
+                unless_lost(attention(ctx, draft_id, stage, "error", Some(CANCELLED)).await)?;
+            }
             db::item_stage_done(&ctx.db, run, draft_id, stage, 0, None, 0, Some(("cancelled", None))).await?;
         }
         return Ok(None);
@@ -248,7 +268,14 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
             Err(e) if lost(&e) => return dropped(ctx, run_id, draft_id, stage, ms, tokens, limited, live).await,
             Err(e) => return Err(e),
         },
-        Ok(Outcome::End(status)) => (None, Some((status, None))),
+        Ok(Outcome::End(status)) => {
+            // Laravel has the keyword list and the matcher. A suggestion only:
+            // the text is finished and paid for whatever comes of it.
+            if let Err(e) = ctx.laravel.post(0, &format!("/api/writer-page/drafts/{draft_id}/word-tags"), json!({})).await {
+                tracing::warn!(draft = draft_id, error = %format!("{e:#}"), "no tags from words");
+            }
+            (None, Some((status, None)))
+        }
         Err(StageError::Lost) => return dropped(ctx, run_id, draft_id, stage, ms, tokens, limited, live).await,
         Err(StageError::Refused(msg)) => {
             db::activity(&ctx.db, draft_id, stage, "failed", Some(ms), Some(&format!("Refused: {msg}")), tokens.clone()).await;

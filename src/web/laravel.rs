@@ -18,6 +18,11 @@ pub struct Laravel {
     basic_auth: Option<String>,
 }
 
+/// Laravel said no, in a sentence for the person who clicked (422).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Refused(pub String);
+
 /// `RunnerSignature::sign`.
 pub fn sign(secret: &str, uid: i64, time: i64, method: &str, path: &str, body: &str) -> String {
     let line = ["api", &time.to_string(), &uid.to_string(), method, path, &hex::encode(Sha256::digest(body))].join("\n");
@@ -40,12 +45,21 @@ impl Laravel {
         self.call(uid, Method::GET, path, String::new()).await
     }
 
+    /// `uid` 0 is the runner itself, for its own follow-ups. Laravel takes a
+    /// signature once, so every body carries a random value: two real clicks
+    /// in one second must not look like a repeated call.
+    pub async fn post(&self, uid: i64, path: &str, mut body: Value) -> Result<Value> {
+        body["nonce"] = format!("{:032x}", rand::random::<u128>()).into();
+        self.call(uid, Method::POST, path, body.to_string()).await
+    }
+
     async fn call(&self, uid: i64, method: Method, path: &str, body: String) -> Result<Value> {
         let time = chrono::Utc::now().timestamp();
         let mut req = self
             .http
             .request(method.clone(), format!("{}{path}", self.base))
-            .timeout(Duration::from_secs(10))
+            // Starting 50 games is a few seconds of work there.
+            .timeout(Duration::from_secs(if method == Method::GET { 10 } else { 60 }))
             .header("accept", "application/json")
             .header("x-writer-user", uid)
             .header("x-writer-time", time)
@@ -58,6 +72,10 @@ impl Laravel {
         }
         let res = req.send().await.with_context(|| format!("calling {path}"))?;
         let status = res.status();
+        if status == 422 {
+            let body: Value = res.json().await.unwrap_or_default();
+            anyhow::bail!(Refused(body["message"].as_str().unwrap_or("That did not work.").to_string()));
+        }
         anyhow::ensure!(status.is_success(), "{path} answered {status}");
         res.json().await.with_context(|| format!("{path} did not answer JSON"))
     }

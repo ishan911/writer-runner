@@ -17,7 +17,7 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 | `src/writer/` | ports of the PHP writer rules: prompts, text, guard, meta, phrases, settings |
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |
 | `src/redis.rs` | command queue, heartbeat, LiveBuffer, ResultCache |
-| `src/web/` | the batch review page: login from Laravel's signed link (`auth.rs`), the rows (`rows.rs`), signed calls to Laravel (`laravel.rs`), and the page itself (`app.html`, `app.css`, `app.js`, built into the binary) |
+| `src/web/` | the batch review page: login from Laravel's signed link (`auth.rs`), the rows (`rows.rs`), signed calls to Laravel (`laravel.rs`), a batch's start and progress (`batch.rs`), and the page itself (`app.html`, `app.css`, `app.js`, built into the binary) |
 | `src/php.rs` | PHP functions whose exact output reaches a prompt (`json_encode`, `strip_tags`, …) |
 | `deploy/` | the systemd user unit, `install.sh`, which installs a release on the server, and the page's `htaccess` |
 | `.github/workflows/release.yml` | tests every push; a `v*` tag builds the static binary and publishes a release |

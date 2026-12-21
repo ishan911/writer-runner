@@ -6,6 +6,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tower::ServiceExt;
 use writer_runner::config::Config;
+use writer_runner::web::laravel::Laravel;
 use writer_runner::web::{App, auth, router};
 
 const SECRET: &str = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
@@ -27,7 +28,9 @@ fn config(secret: &str) -> Config {
 /// test here makes.
 fn page(secret: &str) -> Result<App, String> {
     let db = sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://x@127.0.0.1:1/x").unwrap();
-    App::new(Arc::new(config(secret)), db, reqwest::Client::new())
+    let cfg = Arc::new(config(secret));
+    let laravel = Arc::new(Laravel::new(reqwest::Client::new(), &cfg));
+    App::new(cfg, db, laravel)
 }
 
 fn app() -> axum::Router {
@@ -78,7 +81,7 @@ async fn an_admins_link_logs_in_once() {
 #[tokio::test]
 async fn everyone_else_is_refused() {
     let app = app();
-    for uri in ["/", "/index.html", "/app.js", "/api/rows", "/api/drafts/1/text", "/api/drafts/1/screenshots", "/api/anything"] {
+    for uri in ["/", "/index.html", "/app.js", "/api/rows", "/api/live", "/api/start", "/api/drafts/1/text", "/api/drafts/1/screenshots", "/api/anything"] {
         let (status, headers, body) = get(&app, uri, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
         assert!(body.contains("https://dev.example.com/filament-admin/writer-runs"), "says where to log in");
