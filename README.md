@@ -17,7 +17,7 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 | `src/writer/` | ports of the PHP writer rules: prompts, text, guard, meta, phrases, settings |
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |
 | `src/redis.rs` | command queue, heartbeat, LiveBuffer, ResultCache |
-| `src/web/` | the batch review page: login from Laravel's signed link, and (phase 1) an empty page |
+| `src/web/` | the batch review page: login from Laravel's signed link (`auth.rs`), the rows (`rows.rs`), signed calls to Laravel (`laravel.rs`), and the page itself (`app.html`, `app.css`, `app.js`, built into the binary) |
 | `src/php.rs` | PHP functions whose exact output reaches a prompt (`json_encode`, `strip_tags`, …) |
 | `deploy/` | the systemd user unit, `install.sh`, which installs a release on the server, and the page's `htaccess` |
 | `.github/workflows/release.yml` | tests every push; a `v*` tag builds the static binary and publishes a release |
@@ -84,6 +84,7 @@ site's `.env`, its config export, then a restart; `deploy/htaccess` in the subdo
 
 - **One behaviour, two languages.** The writer rules also run in PHP (saving edits, the queue). A rule
   change lands in both, with the parity fixtures updated (`bsfg/spec/writer-runner.md`, "Parity").
+  The page's "clean" rule has its own cases: `tests/fixtures/writer-page-cases.json`, a copy of bsfg's.
 - **Retry only what the provider never ran** (refused connection, 429, 5xx). Never a timeout or a
   broken stream: the provider bills those whatever we do.
 - Messages that reach the draft (`error`, Activity) are the PHP ones, word for word.

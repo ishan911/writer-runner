@@ -4,7 +4,6 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use tower::ServiceExt;
 use writer_runner::config::Config;
 use writer_runner::web::{App, auth, router};
@@ -16,13 +15,23 @@ const FROM_PHP: &str = "eyJ1aWQiOjcsIm5hbWUiOiJab8OrIFwvIERhbiIsImV4cCI6MjAwMDAw
 
 fn config(secret: &str) -> Config {
     Config {
-        raw: json!({"version": 1, "app": {"url": "https://dev.example.com/"}, "description_writer": {"runner": {"secret": secret}}}),
+        raw: json!({
+            "version": 1, "app": {"url": "https://dev.example.com/"}, "media": {"url": "https://cdn.example.com/media"},
+            "description_writer": {"runner": {"secret": secret}},
+        }),
         path: "test".into(),
     }
 }
 
+/// No database behind it: a lazy pool connects on the first query, which no
+/// test here makes.
+fn page(secret: &str) -> Result<App, String> {
+    let db = sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://x@127.0.0.1:1/x").unwrap();
+    App::new(Arc::new(config(secret)), db, reqwest::Client::new())
+}
+
 fn app() -> axum::Router {
-    router(Arc::new(App::from_config(&config(SECRET), Arc::new(AtomicUsize::new(2))).unwrap()))
+    router(Arc::new(page(SECRET).unwrap()))
 }
 
 async fn get(app: &axum::Router, uri: &str, cookie: Option<&str>) -> (StatusCode, HeaderMap, String) {
@@ -52,7 +61,10 @@ async fn an_admins_link_logs_in_once() {
 
     let (status, headers, body) = get(&app, "/", Some(&format!("other=1; {cookie}"))).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Zoë / Dan") && body.contains("2 games are being written"), "{body}");
+    assert!(body.contains("Zoë / Dan") && !body.contains("{{"), "{body}");
+    let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(csp.contains("script-src 'self';") && csp.contains("img-src 'self' https://cdn.example.com;"), "{csp}");
+    assert!(get(&app, "/app.js", Some(cookie)).await.1[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(headers["x-robots-tag"], "noindex, nofollow");
 
@@ -66,7 +78,7 @@ async fn an_admins_link_logs_in_once() {
 #[tokio::test]
 async fn everyone_else_is_refused() {
     let app = app();
-    for uri in ["/", "/index.html", "/api/anything"] {
+    for uri in ["/", "/index.html", "/app.js", "/api/rows", "/api/drafts/1/text", "/api/drafts/1/screenshots", "/api/anything"] {
         let (status, headers, body) = get(&app, uri, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
         assert!(body.contains("https://dev.example.com/filament-admin/writer-runs"), "says where to log in");
@@ -98,16 +110,15 @@ fn links_and_sessions_run_out() {
     assert!(auth::read_link(SECRET, &cookie, now).is_none(), "a cookie is not a link");
 }
 
-#[test]
-fn no_page_without_a_real_secret() {
+#[tokio::test]
+async fn no_page_without_a_real_secret() {
     for secret in ["", "short"] {
-        assert!(App::from_config(&config(secret), Arc::default()).is_err());
+        assert!(page(secret).is_err());
     }
 }
 
 #[tokio::test]
 async fn listens_on_localhost_only() {
-    let app = App::from_config(&config(SECRET), Arc::default()).unwrap();
-    let e = writer_runner::web::serve(app, "0.0.0.0:0").await.unwrap_err();
+    let e = writer_runner::web::serve(page(SECRET).unwrap(), "0.0.0.0:0").await.unwrap_err();
     assert!(e.to_string().contains("not a localhost address"), "{e}");
 }

@@ -1,0 +1,379 @@
+//! The review table's rows, read from Laravel's tables.
+//!
+//! `problem`, `flagged` and `meta_problem` are Laravel's rules
+//! (`Support\PageRules`, `DescriptionDraft::failReason` / `metaProblem`) in a
+//! second language, because every row needs them and a call per row would not
+//! do. tests/fixtures/writer-page-cases.json is run by both; Laravel's side has
+//! the last word when something is approved.
+
+use crate::config::{as_int, truthy};
+use crate::db::{Pool, int_col, json_col, settings};
+use crate::php;
+use crate::writer::settings::Settings;
+use crate::writer::{meta, text};
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::Row as _;
+use std::collections::{HashMap, HashSet};
+
+/// The settings and config the rules compare with.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    pub target_ai: i64,
+    pub min_quality: i64,
+    pub min_tags: usize,
+    pub min_words: usize,
+    pub words_ok: usize,
+    pub meta_min: i64,
+    pub meta_max: i64,
+}
+
+impl Limits {
+    pub async fn read(db: &Pool, cfg: &crate::config::Config) -> Result<Self> {
+        let s = Settings::new(cfg, settings(db).await?);
+        let page = |k: &str, d: i64| cfg.int(&format!("description_writer.page.{k}"), d).max(0) as usize;
+        Ok(Self {
+            target_ai: s.int("target_ai", 20),
+            min_quality: s.int("bulk_min_quality", 8),
+            min_tags: page("min_tags", 6),
+            min_words: page("min_words", 50),
+            words_ok: page("words_ok", 90),
+            meta_min: s.int("meta_min", 120),
+            meta_max: cfg.int("game_review.meta_description_max", 160),
+        })
+    }
+}
+
+/// What the rules look at, whichever way it was read.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub status: String,
+    pub ai_after: Option<i64>,
+    pub ai_stale: bool,
+    pub banned_hits: Vec<String>,
+    pub meta_unique: bool,
+    pub quality: Option<i64>,
+    pub words: usize,
+    pub tags: usize,
+}
+
+/// `PageRules::problem`: why the row is not clean, in the words a person reads.
+pub fn problem(f: &Facts, l: &Limits) -> Option<String> {
+    if f.status != "ready" {
+        return Some("not ready".into());
+    }
+    let Some(ai) = f.ai_after else { return Some("no AI % yet".into()) };
+    if f.ai_stale {
+        return Some("edited, AI % not re-checked".into());
+    }
+    if ai > l.target_ai {
+        return Some(format!("AI {ai}%, target {}%", l.target_ai));
+    }
+    if !f.banned_hits.is_empty() {
+        return Some(format!("flagged wording: \"{}\"", f.banned_hits.join("\", \"")));
+    }
+    if !f.meta_unique {
+        return Some("meta description failed its check".into());
+    }
+    let Some(q) = f.quality else { return Some("no Content Quality score".into()) };
+    if q < l.min_quality {
+        return Some(format!("Content Quality {q}/10, bulk approve needs {}", l.min_quality));
+    }
+    if f.words < l.min_words {
+        return Some(format!("only {} words, needs {}", f.words, l.min_words));
+    }
+    if f.tags < l.min_tags {
+        return Some(format!("only {} tags, needs {}", f.tags, l.min_tags));
+    }
+    None
+}
+
+/// `PageRules::flaggedAsAi`.
+pub fn flagged(f: &Facts, l: &Limits) -> bool {
+    matches!(f.status.as_str(), "ready" | "attention" | "waiting") && f.ai_after.is_some_and(|ai| ai > l.target_ai)
+}
+
+/// `DescriptionDraft::metaProblem`'s short badge. The length is counted again;
+/// any other reason is in the Activity note the check left.
+pub fn meta_problem(description: &str, activity: &Value, l: &Limits) -> String {
+    if php::trim(description).is_empty() {
+        return "Missing".into();
+    }
+    if let Some(p) = meta::length_problem(description, l.meta_min, l.meta_max) {
+        return format!("{} ({})", if p.contains("only") { "Too short" } else { "Too long" }, php::mb_len(description));
+    }
+    let why = activity
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(|e| e["message"].as_str())
+        .find_map(|m| m.strip_prefix("Meta description: "))
+        .unwrap_or("");
+    [("identical", "Duplicate"), ("too similar", "Too similar"), ("reuses wording", "Copies text")]
+        .iter()
+        .find(|(word, _)| why.contains(word))
+        .map_or("Check failed", |(_, badge)| badge)
+        .into()
+}
+
+#[derive(Debug, Serialize)]
+pub struct Row {
+    pub id: i64,
+    pub game_id: i64,
+    pub game: String,
+    pub engine: String,
+    /// When the text was finished (or last changed), UTC.
+    pub at: String,
+    /// ready, attention, running, waiting, queued, or sent (approved).
+    pub status: &'static str,
+    /// The stage running now (0 to 3), or the last one done.
+    pub stage: i64,
+    pub label: String,
+    pub ai: Option<i64>,
+    /// {ai, mixed, human}; null where the detector gives one number (dev).
+    pub classes: Value,
+    pub words: usize,
+    pub quality: Option<i64>,
+    pub added: Vec<String>,
+    pub suggested: Vec<String>,
+    pub shots: i64,
+    pub cover: Option<String>,
+    /// The cover as uploaded, for a thumbnail the CDN does not have (13 of the
+    /// 43 unpublished games on live, 2026-12-21).
+    pub cover_full: Option<String>,
+    pub meta_ok: bool,
+    pub meta: String,
+    pub clean: bool,
+    pub flagged: bool,
+    pub problem: Option<String>,
+}
+
+/// `<media url>/<id>/<file>`, or its `thumb` conversion, which the media
+/// library always makes a JPG. None on another disk: its address is not ours
+/// to guess.
+pub fn media_url(base: &str, disk: &str, id: i64, disk_of: &str, file: &str, thumb: bool) -> Option<String> {
+    if base.is_empty() || disk != disk_of {
+        return None;
+    }
+    let enc = |s: &str| {
+        s.bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect::<String>()
+    };
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    Some(if thumb { format!("{base}/{id}/conversions/{}-thumb.jpg", enc(stem)) } else { format!("{base}/{id}/{}", enc(file)) })
+}
+
+/// Laravel's morph name for a game in `media`.
+const GAME: &str = "App\\Models\\Game";
+
+/// The drafts the page shows: everything with a text or a stage running. An
+/// approved one stays until its game is published, then its review is over; a
+/// deleted game's draft and one only picked in Content Writer are left out.
+const SHOWN: &str = "g.deleted_at IS NULL
+    AND (d.status NOT IN ('approved', 'translated') OR g.published_at IS NULL)
+    AND (d.status <> 'waiting' OR COALESCE(d.final_text, '') <> '' OR COALESCE(d.text_step1, '') <> '')";
+
+pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<Vec<Row>> {
+    let (base, disk) = (cfg.str("media.url").unwrap_or(""), cfg.str("media.disk").unwrap_or(""));
+
+    let mut on_game: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for r in sqlx::query(
+        "SELECT gt.game_id, t.id, t.name FROM game_tag gt JOIN tags t ON t.id = gt.tag_id
+         WHERE t.deleted_at IS NULL AND gt.game_id IN (SELECT game_id FROM description_drafts) ORDER BY t.name",
+    )
+    .fetch_all(db)
+    .await?
+    {
+        on_game.entry(int_col(&r, "game_id")?.unwrap_or(0)).or_default().push((int_col(&r, "id")?.unwrap_or(0), r.try_get("name")?));
+    }
+
+    let mut shots: HashMap<i64, i64> = HashMap::new();
+    let mut covers: HashMap<i64, (String, String)> = HashMap::new();
+    for r in sqlx::query(
+        "SELECT id, model_id, collection_name, disk, file_name, COALESCE(JSON_VALUE(generated_conversions, '$.thumb'), '') AS thumb
+         FROM media WHERE model_type = ? AND collection_name IN ('images', 'screenshots')
+           AND model_id IN (SELECT game_id FROM description_drafts) ORDER BY order_column, id",
+    )
+    .bind(GAME)
+    .fetch_all(db)
+    .await?
+    {
+        let game = int_col(&r, "model_id")?.unwrap_or(0);
+        if r.try_get::<String, _>("collection_name")? == "screenshots" {
+            *shots.entry(game).or_default() += 1;
+        } else if !covers.contains_key(&game) {
+            let thumb = matches!(r.try_get::<String, _>("thumb")?.as_str(), "1" | "true");
+            let (id, on, file) = (int_col(&r, "id")?.unwrap_or(0), r.try_get::<String, _>("disk")?, r.try_get::<String, _>("file_name")?);
+            if let (Some(small), Some(full)) = (media_url(base, disk, id, &on, &file, thumb), media_url(base, disk, id, &on, &file, false)) {
+                covers.insert(game, (small, full));
+            }
+        }
+    }
+
+    let sql = format!(
+        "SELECT d.id, d.game_id, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
+                d.rating_3, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.banned_hits,
+                COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
+                IF(d.meta_unique = 0, d.activity, NULL) AS notes,
+                CAST(COALESCE(d.finished_at, d.updated_at, d.created_at) AS CHAR) AS at,
+                g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
+         FROM description_drafts d JOIN games g ON g.id = d.game_id LEFT JOIN engines e ON e.id = g.engine_id
+         WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
+    );
+    let mut rows = vec![];
+    // Audited: SHOWN is a constant above.
+    for r in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await? {
+        let game_id = int_col(&r, "game_id")?.unwrap_or(0);
+        let status: String = r.try_get("status")?;
+        let tags = on_game.get(&game_id).cloned().unwrap_or_default();
+        let (added, suggested) = chips(&tags, &json_col(&r, "meta_tags"));
+        let body: Option<String> = r.try_get("body")?;
+        let title: Option<String> = r.try_get("meta_title")?;
+        let description = r.try_get::<Option<String>, _>("meta_description")?.unwrap_or_default();
+        let facts = Facts {
+            status: status.clone(),
+            ai_after: int_col(&r, "ai_after")?,
+            ai_stale: int_col(&r, "ai_stale")?.unwrap_or(0) != 0,
+            banned_hits: json_col(&r, "banned_hits").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            meta_unique: int_col(&r, "meta_unique")?.unwrap_or(0) != 0,
+            quality: int_col(&r, "rating_3")?,
+            words: text::word_count(body.as_deref()),
+            tags: added.len() + suggested.len(),
+        };
+        let has_title = title.as_deref().is_some_and(|t| !php::trim(t).is_empty());
+        let meta_ok = facts.meta_unique && has_title;
+        let stage = int_col(&r, "stage_running")?.or(int_col(&r, "step")?).unwrap_or(0).clamp(0, 3);
+        let reason: Option<String> = r.try_get("attention_reason")?;
+        let meta = match (meta_ok, has_title) {
+            (true, _) => "Title + description".to_string(),
+            (_, false) => "No title".to_string(),
+            _ => meta_problem(&description, &json_col(&r, "notes"), l),
+        };
+        rows.push(Row {
+            id: int_col(&r, "id")?.unwrap_or(0),
+            game_id,
+            game: r.try_get("game")?,
+            engine: r.try_get::<Option<String>, _>("engine")?.unwrap_or_default(),
+            at: r.try_get::<Option<String>, _>("at")?.map(|t| format!("{}Z", t.replacen(' ', "T", 1))).unwrap_or_default(),
+            label: label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
+            status: match status.as_str() {
+                "approved" | "translated" => "sent",
+                "running" => "running",
+                "attention" => "attention",
+                "waiting" => "waiting",
+                "ready" => "ready",
+                _ => "queued",
+            },
+            stage,
+            ai: facts.ai_after,
+            classes: json_col(&r, "ai_classes_after"),
+            words: facts.words,
+            quality: facts.quality,
+            shots: shots.get(&game_id).copied().unwrap_or(0),
+            cover: covers.get(&game_id).map(|c| c.0.clone()),
+            cover_full: covers.get(&game_id).map(|c| c.1.clone()),
+            meta_ok,
+            meta,
+            problem: problem(&facts, l),
+            clean: problem(&facts, l).is_none(),
+            flagged: flagged(&facts, l),
+            added,
+            suggested,
+        });
+    }
+    Ok(rows)
+}
+
+/// Tag names as (added, suggested): on the game or approved for it, then the
+/// rest of the draft's suggestions. A removed one is neither, unless the game
+/// has it anyway.
+fn chips(on_game: &[(i64, String)], meta_tags: &Value) -> (Vec<String>, Vec<String>) {
+    let mut added: Vec<String> = on_game.iter().map(|(_, n)| n.clone()).collect();
+    let mut suggested = vec![];
+    let mut seen: HashSet<i64> = on_game.iter().map(|(id, _)| *id).collect();
+    for t in meta_tags.as_array().into_iter().flatten() {
+        let Some(id) = as_int(&t["id"]) else { continue };
+        if truthy(&t["removed"]) || !seen.insert(id) {
+            continue;
+        }
+        let name = t["name"].as_str().unwrap_or("?").to_string();
+        if truthy(&t["approved"]) { added.push(name) } else { suggested.push(name) }
+    }
+    (added, suggested)
+}
+
+/// The Status column, in Danny's words from the mockup where it has them.
+fn label(status: &str, stage: i64, reason: Option<&str>, ai: Option<i64>, meta: &str) -> String {
+    match status {
+        "ready" => "Ready to send".into(),
+        "approved" | "translated" => "Sent to game approval".into(),
+        "running" => ["Researching", "Writing", "Humanising", "Checking AI score"][stage as usize].into(),
+        "waiting" => "Paused in Content Writer".into(),
+        "attention" => match reason {
+            Some("high_ai") => format!("Still scores {}% AI", ai.unwrap_or(0)),
+            Some("meta") => format!("Meta: {}", meta.to_lowercase()),
+            Some("refused") => "Refused by the AI".into(),
+            Some("rewrite") => "Proofread changed too much".into(),
+            Some("reverted") => "Final check undone".into(),
+            _ => "Something went wrong".into(),
+        },
+        _ => "Queued".into(),
+    }
+}
+
+/// One draft's words, for the pop-up and View.
+#[derive(Debug, Serialize)]
+pub struct Words {
+    pub text: String,
+    pub meta_title: String,
+    pub meta_description: String,
+    pub error: Option<String>,
+}
+
+pub async fn words(db: &Pool, id: i64) -> Result<Option<Words>> {
+    let Some(r) = sqlx::query("SELECT COALESCE(NULLIF(final_text, ''), text_step1, '') AS body, meta_title, meta_description, error FROM description_drafts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Words {
+        text: r.try_get("body")?,
+        meta_title: r.try_get::<Option<String>, _>("meta_title")?.unwrap_or_default(),
+        meta_description: r.try_get::<Option<String>, _>("meta_description")?.unwrap_or_default(),
+        error: r.try_get("error")?,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct Shot {
+    pub thumb: String,
+    pub full: String,
+}
+
+/// A draft's screenshots, in the game page's order.
+pub async fn screenshots(db: &Pool, cfg: &crate::config::Config, id: i64) -> Result<Vec<Shot>> {
+    let (base, disk) = (cfg.str("media.url").unwrap_or(""), cfg.str("media.disk").unwrap_or(""));
+    let mut out = vec![];
+    for r in sqlx::query(
+        "SELECT m.id, m.disk, m.file_name, COALESCE(JSON_VALUE(m.generated_conversions, '$.thumb'), '') AS thumb
+         FROM media m JOIN description_drafts d ON d.game_id = m.model_id
+         WHERE d.id = ? AND m.model_type = ? AND m.collection_name = 'screenshots' ORDER BY m.order_column, m.id",
+    )
+    .bind(id)
+    .bind(GAME)
+    .fetch_all(db)
+    .await?
+    {
+        let (mid, on, file) = (int_col(&r, "id")?.unwrap_or(0), r.try_get::<String, _>("disk")?, r.try_get::<String, _>("file_name")?);
+        let thumb = matches!(r.try_get::<String, _>("thumb")?.as_str(), "1" | "true");
+        if let (Some(thumb), Some(full)) = (media_url(base, disk, mid, &on, &file, thumb), media_url(base, disk, mid, &on, &file, false)) {
+            out.push(Shot { thumb, full });
+        }
+    }
+    Ok(out)
+}

@@ -116,7 +116,7 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
     // Beside the queue, never in its way: a page that cannot start (no secret,
     // port taken) is logged and the stages run on. It answers until the process
     // ends, so the page also works while a restart waits for stages in flight.
-    match web::App::from_config(&ctx.cfg, in_flight.clone()) {
+    match web::App::new(ctx.cfg.clone(), ctx.db.clone(), reqwest::Client::builder().user_agent(concat!("writer-runner/", env!("CARGO_PKG_VERSION"))).build()?) {
         Ok(app) => match listen.as_deref().or(ctx.cfg.str("description_writer.runner.listen")) {
             Some(addr) => {
                 let addr = addr.to_string();

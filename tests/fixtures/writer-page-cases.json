@@ -1,0 +1,22 @@
+{
+  "comment": "The batch review page's 'clean' rule, run by both languages: bsfg tests/Feature/DescriptionWriter/WriterPageTest.php and writer-runner tests/rows.rs (a copy of this file). target_ai 10, bulk_min_quality 4, page.min_tags 6, page.min_words 50. Each case changes the base row.",
+  "base": {"status": "ready", "ai_after": 5, "ai_stale": false, "banned_hits": null, "meta_unique": true, "rating_3": 5, "words": 60, "on_game": 4, "approved": 1, "suggested": 1, "removed": 0},
+  "cases": [
+    {"name": "passes everything", "set": {}, "problem": null, "flagged": false},
+    {"name": "exactly on every limit", "set": {"ai_after": 10, "rating_3": 4, "words": 50}, "problem": null, "flagged": false},
+    {"name": "AI one over the target", "set": {"ai_after": 11}, "problem": "AI 11%, target 10%", "flagged": true},
+    {"name": "needs attention for its AI score", "set": {"status": "attention", "ai_after": 40}, "problem": "not ready", "flagged": true},
+    {"name": "needs attention, human enough", "set": {"status": "attention"}, "problem": "not ready", "flagged": false},
+    {"name": "already approved", "set": {"status": "approved", "ai_after": 40}, "problem": "not ready", "flagged": false},
+    {"name": "being rewritten", "set": {"status": "running", "ai_after": 40}, "problem": "not ready", "flagged": false},
+    {"name": "no AI score", "set": {"ai_after": null}, "problem": "no AI % yet", "flagged": false},
+    {"name": "edited since the AI check", "set": {"ai_stale": true}, "problem": "edited, AI % not re-checked", "flagged": false},
+    {"name": "flagged wording", "set": {"banned_hits": ["uncensored", "steamy"]}, "problem": "flagged wording: \"uncensored\", \"steamy\"", "flagged": false},
+    {"name": "meta failed", "set": {"meta_unique": false}, "problem": "meta description failed its check", "flagged": false},
+    {"name": "no quality score", "set": {"rating_3": null}, "problem": "no Content Quality score", "flagged": false},
+    {"name": "low quality", "set": {"rating_3": 3}, "problem": "Content Quality 3/10, bulk approve needs 4", "flagged": false},
+    {"name": "one word short", "set": {"words": 49}, "problem": "only 49 words, needs 50", "flagged": false},
+    {"name": "one tag short", "set": {"on_game": 3}, "problem": "only 5 tags, needs 6", "flagged": false},
+    {"name": "removed tags do not count", "set": {"on_game": 3, "removed": 4}, "problem": "only 5 tags, needs 6", "flagged": false}
+  ]
+}

@@ -47,7 +47,7 @@ pub fn now_iso() -> String {
 
 /// A JSON column (LONGTEXT on MariaDB), decoded; NULL or bad JSON is null.
 /// A column that is not text at all is an error, not a silent null.
-fn json_col(row: &MySqlRow, col: &str) -> Value {
+pub fn json_col(row: &MySqlRow, col: &str) -> Value {
     match row.try_get::<Option<String>, _>(col) {
         Ok(Some(s)) => serde_json::from_str(&s).unwrap_or(Value::Null),
         Ok(None) => Value::Null,
@@ -58,7 +58,7 @@ fn json_col(row: &MySqlRow, col: &str) -> Value {
 /// An integer column of any MySQL width or signedness (ids are BIGINT
 /// UNSIGNED, stage_running a TINYINT, …), None for NULL. Never `.ok()` on
 /// these: a type mismatch read as NULL would make every command look stale.
-fn int_col(row: &MySqlRow, col: &str) -> Result<Option<i64>> {
+pub fn int_col(row: &MySqlRow, col: &str) -> Result<Option<i64>> {
     if let Ok(v) = row.try_get::<Option<i64>, _>(col) {
         return Ok(v);
     }

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Content writer</title>
+<link rel="stylesheet" href="/app.css?v={{version}}">
+</head>
+<body data-admin="{{admin}}" data-login="{{login}}">
+<div class="wrap">
+  <header>
+    <div><h1>Content writer</h1><p class="sub" id="sub">Loading…</p></div>
+    <div class="who"><b>{{site}}</b><span>{{user}}</span></div>
+  </header>
+
+  <div class="toolbar" id="tabs">
+    <button class="tab on" data-f="all">All <b></b></button>
+    <button class="tab" data-f="clean">Clean <b></b></button>
+    <button class="tab" data-f="flag">Flagged as AI <b></b></button>
+    <button class="tab" data-f="sent">Sent to game approval <b></b></button>
+    <span class="spacer"></span>
+    <button class="btn" id="refresh">&#8635; Refresh Game Data</button>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead><tr>
+        <th data-k="game">Game</th><th>Progress</th><th data-k="ai">AI score</th><th data-k="words">Words</th><th data-k="quality">Quality</th>
+        <th data-k="tags">Tags</th><th data-k="shots">Screenshots</th><th data-k="meta">Meta</th><th>Status</th><th></th>
+      </tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+  </div>
+  <p class="more"><button class="btn" id="more" hidden></button></p>
+</div>
+<div class="pop" id="pop"></div>
+<dialog id="view"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<script src="/app.js?v={{version}}"></script>
+</body>
+</html>

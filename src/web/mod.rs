@@ -6,21 +6,24 @@
 //! left open by forgetting a check.
 
 pub mod auth;
+pub mod laravel;
+pub mod rows;
 
 use crate::config::Config;
+use crate::db::Pool;
 use anyhow::Context;
 use auth::User;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
-use axum::{Extension, Router};
+use axum::{Extension, Json, Router};
 use html_escape::encode_double_quoted_attribute as attr;
 use html_escape::encode_text as text;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Shorter is a placeholder or a typo, and whoever guesses it is an admin.
 const MIN_SECRET: usize = 32;
@@ -29,22 +32,34 @@ pub struct App {
     secret: String,
     /// The Filament page that signs a new link.
     login_url: String,
-    in_flight: Arc<AtomicUsize>,
+    /// default-src 'none' plus this page's own files and the CDN's pictures.
+    csp: HeaderValue,
+    cfg: Arc<Config>,
+    db: Pool,
+    laravel: laravel::Laravel,
     used: auth::UsedLinks,
 }
 
 impl App {
     /// Err says why there is no page, for the log.
-    pub fn from_config(cfg: &Config, in_flight: Arc<AtomicUsize>) -> Result<Self, String> {
+    pub fn new(cfg: Arc<Config>, db: Pool, http: reqwest::Client) -> Result<Self, String> {
         let secret = cfg.str("description_writer.runner.secret").ok_or("WRITER_RUNNER_SECRET is not set")?;
         if secret.len() < MIN_SECRET {
             return Err(format!("WRITER_RUNNER_SECRET is shorter than {MIN_SECRET} characters"));
         }
+        // Only the origin: a path here would have to match every file exactly.
+        let cdn = cfg.str("media.url").and_then(|u| reqwest::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+        let csp = format!(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' {cdn}; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        );
         Ok(Self {
+            csp: HeaderValue::from_str(&csp).map_err(|_| "media.url is not a URL")?,
+            laravel: laravel::Laravel::new(http, &cfg),
             secret: secret.to_string(),
             login_url: format!("{}/filament-admin/writer-runs", cfg.str("app.url").unwrap_or("").trim_end_matches('/')),
-            in_flight,
             used: auth::UsedLinks::default(),
+            db,
+            cfg,
         })
     }
 }
@@ -63,11 +78,16 @@ pub async fn serve(app: App, addr: &str) -> anyhow::Result<()> {
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(home))
+        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
+        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
+        .route("/api/rows", get(list))
+        .route("/api/drafts/{id}/text", get(draft_text))
+        .route("/api/drafts/{id}/screenshots", get(draft_screenshots))
         .fallback(|| async { (StatusCode::NOT_FOUND, message("Not found", "There is no such page.", None)) })
         .layer(middleware::from_fn_with_state(app.clone(), signed_in))
         // After the layer, so outside it.
         .route("/auth", get(login))
-        .layer(middleware::map_response(private))
+        .layer(middleware::map_response_with_state(app.clone(), private))
         .with_state(app)
 }
 
@@ -77,16 +97,16 @@ fn now() -> i64 {
 
 /// On every answer: never cached (Cloudflare sits in front), indexed, framed
 /// or named to another site.
-async fn private(mut res: Response) -> Response {
+async fn private(State(app): State<Arc<App>>, mut res: Response) -> Response {
     let h = res.headers_mut();
     for (k, v) in [
         (header::CACHE_CONTROL, "no-store"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
     ] {
         h.insert(k, HeaderValue::from_static(v));
     }
+    h.insert(header::CONTENT_SECURITY_POLICY, app.csp.clone());
     h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     res
 }
@@ -136,21 +156,60 @@ async fn login(State(app): State<Arc<App>>, Query(link): Query<Link>) -> Respons
 }
 
 async fn home(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Html<String> {
-    let n = app.in_flight.load(Ordering::Relaxed);
-    page(
-        "Content writer",
-        &format!(
-            "<h1>Content writer</h1><p>You are logged in as <b>{}</b>. The review table goes here next.</p>\
-             <p class=\"dim\">{} &middot; writer-runner {}</p>",
-            text(&user.name),
-            match n {
-                0 => "Nothing is being written right now".to_string(),
-                1 => "1 game is being written right now".to_string(),
-                n => format!("{n} games are being written right now"),
-            },
-            env!("CARGO_PKG_VERSION"),
-        ),
+    let site = app.cfg.str("app.url").unwrap_or("").trim_end_matches('/');
+    Html(
+        include_str!("app.html")
+            .replace("{{user}}", &text(&user.name))
+            .replace("{{site}}", &text(site.split("://").last().unwrap_or(site)))
+            .replace("{{admin}}", &attr(&format!("{site}/filament-admin")))
+            .replace("{{login}}", &attr(&app.login_url))
+            .replace("{{version}}", env!("CARGO_PKG_VERSION")),
     )
+}
+
+/// A read that failed: the reason goes to the log, not to the browser.
+struct Failed(anyhow::Error);
+
+impl From<anyhow::Error> for Failed {
+    fn from(e: anyhow::Error) -> Self {
+        Self(e)
+    }
+}
+
+impl IntoResponse for Failed {
+    fn into_response(self) -> Response {
+        tracing::error!(error = %format!("{:#}", self.0), "page request failed");
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "The server could not read that. Try again."}))).into_response()
+    }
+}
+
+/// Every row at once, without the texts: the page filters, sorts and counts
+/// in the browser, so its counts are over all of them.
+async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, Failed> {
+    let limits = rows::Limits::read(&app.db, &app.cfg).await?;
+    let rows = rows::all(&app.db, &app.cfg, &limits).await?;
+    Ok(Json(json!({
+        "rows": rows,
+        "limits": {"target_ai": limits.target_ai, "min_tags": limits.min_tags, "min_words": limits.min_words, "words_ok": limits.words_ok},
+    })))
+}
+
+/// The text, and Laravel's preview of its tag links. The text still shows when
+/// Laravel does not answer.
+async fn draft_text(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Response, Failed> {
+    let Some(words) = rows::words(&app.db, id.into()).await? else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+    let preview = match app.laravel.get(user.uid, &format!("/api/writer-page/drafts/{id}/links")).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(draft = id, error = %format!("{e:#}"), "no link preview");
+            Value::Null
+        }
+    };
+    Ok(Json(json!({"draft": words, "html": preview["html"], "links": preview["links"]})).into_response())
+}
+
+async fn draft_screenshots(State(app): State<Arc<App>>, Path(id): Path<u32>) -> Result<Json<Vec<rows::Shot>>, Failed> {
+    Ok(Json(rows::screenshots(&app.db, &app.cfg, id.into()).await?))
 }
 
 fn message(title: &str, body: &str, login_url: Option<&str>) -> Html<String> {
