@@ -34,7 +34,7 @@ async fn site(name: &str, laravel: &str) -> Option<(axum::Router, Pool)> {
             file_name VARCHAR(255), generated_conversions LONGTEXT, order_column INT UNSIGNED NULL)",
         "CREATE TABLE description_drafts (
             id BIGINT UNSIGNED PRIMARY KEY, game_id BIGINT UNSIGNED NOT NULL, status VARCHAR(20) NOT NULL, stage_running TINYINT UNSIGNED NULL, step TINYINT UNSIGNED NOT NULL DEFAULT 0,
-            attention_reason VARCHAR(30) NULL, error TEXT NULL, activity LONGTEXT NULL, text_step1 LONGTEXT NULL, final_text LONGTEXT NULL,
+            attention_reason VARCHAR(30) NULL, error TEXT NULL, activity LONGTEXT NULL, text_step1 LONGTEXT NULL, final_text LONGTEXT NULL, edited TINYINT(1) NOT NULL DEFAULT 0, before_approval LONGTEXT NULL,
             ai_after TINYINT UNSIGNED NULL, ai_stale TINYINT(1) NOT NULL DEFAULT 0, ai_classes_after LONGTEXT NULL, rating_3 TINYINT UNSIGNED NULL,
             meta_title VARCHAR(255) NULL, meta_description TEXT NULL, meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, banned_hits LONGTEXT NULL,
             finished_at TIMESTAMP NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)",
@@ -137,4 +137,44 @@ async fn generate_opens_a_batch_and_starts_all_of_it() {
     let (open, part) = ("/api/writer-page/runs".to_string(), "/api/writer-page/runs/9/start".to_string());
     assert_eq!(seen, [(open, "7".to_string()), (part.clone(), "0".into()), (part, "0".into())]);
     assert_ne!(calls[1].body, calls[2].body, "each call signs differently");
+}
+
+#[tokio::test]
+async fn review_clicks_go_to_laravel_as_the_admin() {
+    let laravel = MockServer::start().await;
+    let answer = |p: &str, v: Value| Mock::given(method("POST")).and(path(p)).respond_with(ResponseTemplate::new(200).set_body_json(v));
+    answer("/api/writer-page/drafts/approve", json!({"done": [4], "refused": []})).expect(1).mount(&laravel).await;
+    answer("/api/writer-page/drafts/regenerate", json!({"run": 7, "total": 3})).expect(1).mount(&laravel).await;
+    // A rewrite that joined a batch still has to be started.
+    answer("/api/writer-page/runs/7/start", json!({"remaining": 0})).expect(1).mount(&laravel).await;
+    let Some((app, db)) = site("wr_review", &laravel.uri()).await else { return };
+    let call = |uri: &str, body: Option<&str>| {
+        let r = Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(uri).header("cookie", cookie()).header("content-type", "application/json");
+        app.clone().oneshot(r.header("x-writer-page", "1").body(Body::from(body.unwrap_or("").to_string())).unwrap())
+    };
+
+    assert_eq!(call("/api/drafts/approve", Some(r#"{"drafts":[4],"anyway":true}"#)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(call("/api/drafts/regenerate", Some(r#"{"drafts":[4]}"#)).await.unwrap().status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let calls = laravel.received_requests().await.unwrap();
+    let sent: Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!((&sent["drafts"], &sent["anyway"], calls[0].headers["x-writer-user"].to_str().unwrap()), (&json!([4]), &json!(true), "7"));
+
+    // A rewrite waiting for its turn shows where it starts, a sent text whether it can be undone.
+    for sql in [
+        "INSERT INTO writer_run_items (run_id, draft_id, status, stage) VALUES (7, 4, 'queued', 1)",
+        "UPDATE description_drafts SET status = 'approved', before_approval = '{}', final_text = 'x' WHERE id = 3",
+        "INSERT INTO tags (id, name) VALUES (1, 'Own')",
+        "INSERT INTO game_tag VALUES (4, 1)",
+        r#"UPDATE description_drafts SET meta_tags = '[{"id":1,"name":"Own","approved":true},{"id":2,"name":"Yes","approved":true},{"id":3,"name":"Maybe"}]' WHERE id = 4"#,
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
+    let body = axum::body::to_bytes(call("/api/rows", None).await.unwrap().into_body(), usize::MAX).await.unwrap();
+    let rows: Value = serde_json::from_slice(&body).unwrap();
+    let row = |id: i64| rows["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+    assert_eq!((&row(4)["status"], &row(4)["stage"], &row(4)["can_undo"]), (&json!("queued"), &json!(1), &json!(false)));
+    assert_eq!(row(4)["added"], json!([{"id": 1, "name": "Own", "on_game": true}, {"id": 2, "name": "Yes", "on_game": false}]));
+    assert_eq!(row(4)["suggested"], json!([{"id": 3, "name": "Maybe", "on_game": false}]));
+    assert_eq!((&row(3)["status"], &row(3)["can_undo"]), (&json!("sent"), &json!(true)));
 }

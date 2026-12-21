@@ -92,6 +92,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/games", post(games))
         .route("/api/runs", post(generate))
         .route("/api/runs/{id}/stop", post(stop))
+        .route("/api/drafts/regenerate", post(regenerate))
+        .route("/api/drafts/approve", post(approve))
+        .route("/api/drafts/undo", post(undo))
+        .route("/api/drafts/delete", post(delete))
+        .route("/api/drafts/{id}/tag", post(tag))
+        .route("/api/prompts", get(prompts).post(save_prompt))
         .route("/api/drafts/{id}/text", get(draft_text))
         .route("/api/drafts/{id}/screenshots", get(draft_screenshots))
         .fallback(|| async { (StatusCode::NOT_FOUND, message("Not found", "There is no such page.", None)) })
@@ -265,12 +271,79 @@ struct Generate {
 
 /// Paid work: Laravel checks who, how many and which, and opens the batch.
 async fn generate(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(g): Json<Generate>) -> Result<Json<Value>, Failed> {
-    let run = app.laravel.post(user.uid, "/api/writer-page/runs", json!({"count": g.count, "games": g.games, "confirmed": g.confirmed})).await?;
+    paid(&app, &user, "/api/writer-page/runs", json!({"count": g.count, "games": g.games, "confirmed": g.confirmed})).await
+}
+
+#[derive(Deserialize)]
+struct Drafts {
+    drafts: Vec<u32>,
+    /// Regenerate: the cost was shown.
+    #[serde(default)]
+    confirmed: bool,
+    /// Approve: that it is not clean was shown.
+    #[serde(default)]
+    anyway: bool,
+}
+
+async fn regenerate(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    paid(&app, &user, "/api/writer-page/drafts/regenerate", json!({"drafts": d.drafts, "confirmed": d.confirmed})).await
+}
+
+async fn paid(app: &App, user: &User, path: &str, body: Value) -> Result<Json<Value>, Failed> {
+    let run = app.laravel.post(user.uid, path, body).await?;
     let id = run["run"].as_i64().context("no run in Laravel's answer")?;
-    tracing::info!(run = id, total = %run["total"], user = user.uid, "batch opened");
-    // Not in this request: it goes on for as long as games wait for a slot.
+    tracing::info!(run = id, total = %run["total"], user = user.uid, path, "batch opened");
+    // Not in this request: it goes on for as long as games wait for a slot. A
+    // rewrite that joined a batch may be the second to fill it, which is safe:
+    // Laravel starts each game once, and the first may just have finished.
     tokio::spawn(batch::fill(app.laravel.clone(), id));
     Ok(Json(run))
+}
+
+async fn approve(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&app, &user, "approve", json!({"drafts": d.drafts, "anyway": d.anyway})).await
+}
+
+async fn undo(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&app, &user, "undo", json!({"drafts": d.drafts})).await
+}
+
+async fn delete(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&app, &user, "delete", json!({"drafts": d.drafts})).await
+}
+
+/// {done: [id], refused: [{id, game, why}]}, as Laravel answers it.
+async fn each(app: &App, user: &User, what: &str, body: Value) -> Result<Json<Value>, Failed> {
+    let res = app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{what}"), body).await?;
+    tracing::info!(what, user = user.uid, done = %res["done"], refused = res["refused"].as_array().map_or(0, Vec::len), "drafts");
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    tag: u32,
+    accept: bool,
+}
+
+async fn tag(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>, Json(t): Json<Tag>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{id}/tag"), json!({"tag": t.tag, "accept": t.accept})).await?))
+}
+
+async fn prompts(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/prompts").await?))
+}
+
+#[derive(Deserialize)]
+struct Prompt {
+    key: String,
+    text: String,
+    version: u32,
+}
+
+async fn save_prompt(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(p): Json<Prompt>) -> Result<Json<Value>, Failed> {
+    let saved = app.laravel.post(user.uid, "/api/writer-page/prompts", json!({"key": p.key, "text": p.text, "version": p.version})).await?;
+    tracing::info!(prompt = p.key, version = %saved["version"], user = user.uid, "prompt saved");
+    Ok(Json(saved))
 }
 
 async fn stop(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {

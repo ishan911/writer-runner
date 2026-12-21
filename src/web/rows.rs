@@ -137,8 +137,8 @@ pub struct Row {
     pub classes: Value,
     pub words: usize,
     pub quality: Option<i64>,
-    pub added: Vec<String>,
-    pub suggested: Vec<String>,
+    pub added: Vec<Chip>,
+    pub suggested: Vec<Chip>,
     pub shots: i64,
     pub cover: Option<String>,
     /// The cover as uploaded, for a thumbnail the CDN does not have (13 of the
@@ -149,6 +149,19 @@ pub struct Row {
     pub clean: bool,
     pub flagged: bool,
     pub problem: Option<String>,
+    /// Someone changed the text by hand: worth saying before it is rewritten.
+    pub edited: bool,
+    /// Approved with a copy of what it replaced (bsfg `UndoApproval`). Laravel
+    /// decides; this only greys the button of the older ones out.
+    pub can_undo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Chip {
+    pub id: i64,
+    pub name: String,
+    /// On the game itself, so not this page's to take off.
+    pub on_game: bool,
 }
 
 /// `<media url>/<id>/<file>`, or its `thumb` conversion, which the media
@@ -237,14 +250,14 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
 
     let sql = format!(
         "SELECT d.id, d.game_id, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
-                d.rating_3, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.banned_hits,
+                d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.banned_hits,
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
                 CAST(COALESCE(d.finished_at, d.updated_at, d.created_at) AS CHAR) AS at,
-                d.error, w.draft_id IS NOT NULL AS queued, g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
+                d.error, w.draft_id IS NOT NULL AS queued, w.stage AS from_stage, g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
          FROM description_drafts d JOIN games g ON g.id = d.game_id LEFT JOIN engines e ON e.id = g.engine_id
-         LEFT JOIN (SELECT DISTINCT i.draft_id FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
-                    WHERE i.status = 'queued' AND r.status IN ('running', 'paused')) w ON w.draft_id = d.id
+         LEFT JOIN (SELECT i.draft_id, MAX(i.stage) AS stage FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
+                    WHERE i.status = 'queued' AND r.status IN ('running', 'paused') GROUP BY i.draft_id) w ON w.draft_id = d.id
          WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];
@@ -274,7 +287,9 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
         };
         let has_title = title.as_deref().is_some_and(|t| !php::trim(t).is_empty());
         let meta_ok = facts.meta_unique && has_title;
-        let stage = int_col(&r, "stage_running")?.or(int_col(&r, "step")?).unwrap_or(0).clamp(0, 3);
+        // A rewrite waiting for its turn: where it will start, not where the old text ended.
+        let last = if status == "queued" { int_col(&r, "from_stage")? } else { int_col(&r, "step")? };
+        let stage = int_col(&r, "stage_running")?.or(last).unwrap_or(0).clamp(0, 3);
         let reason: Option<String> = r.try_get("attention_reason")?;
         let meta = match (meta_ok, has_title) {
             (true, _) => "Title + description".to_string(),
@@ -313,6 +328,8 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             problem: problem(&facts, l),
             clean: problem(&facts, l).is_none(),
             flagged: flagged(&facts, l),
+            edited: int_col(&r, "edited")?.unwrap_or(0) != 0,
+            can_undo: int_col(&r, "can_undo")?.unwrap_or(0) != 0,
             added,
             suggested,
         });
@@ -320,11 +337,11 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
     Ok(rows)
 }
 
-/// Tag names as (added, suggested): on the game or approved for it, then the
+/// Tags as (added, suggested): on the game or approved for it, then the
 /// rest of the draft's suggestions. A removed one is neither, unless the game
 /// has it anyway.
-fn chips(on_game: &[(i64, String)], meta_tags: &Value) -> (Vec<String>, Vec<String>) {
-    let mut added: Vec<String> = on_game.iter().map(|(_, n)| n.clone()).collect();
+fn chips(on_game: &[(i64, String)], meta_tags: &Value) -> (Vec<Chip>, Vec<Chip>) {
+    let mut added: Vec<Chip> = on_game.iter().map(|(id, n)| Chip { id: *id, name: n.clone(), on_game: true }).collect();
     let mut suggested = vec![];
     let mut seen: HashSet<i64> = on_game.iter().map(|(id, _)| *id).collect();
     for t in meta_tags.as_array().into_iter().flatten() {
@@ -332,8 +349,8 @@ fn chips(on_game: &[(i64, String)], meta_tags: &Value) -> (Vec<String>, Vec<Stri
         if truthy(&t["removed"]) || !seen.insert(id) {
             continue;
         }
-        let name = t["name"].as_str().unwrap_or("?").to_string();
-        if truthy(&t["approved"]) { added.push(name) } else { suggested.push(name) }
+        let chip = Chip { id, name: t["name"].as_str().unwrap_or("?").to_string(), on_game: false };
+        if truthy(&t["approved"]) { added.push(chip) } else { suggested.push(chip) }
     }
     (added, suggested)
 }

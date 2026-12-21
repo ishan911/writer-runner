@@ -13,6 +13,13 @@
     <div class="who"><b>{{site}}</b><span>{{user}}</span></div>
   </header>
 
+  <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
+    <div class="ph"><p class="dim">How to write the text, and what to fix after Phrasly. Used from the next text on.</p><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+    <textarea spellcheck="false" aria-label="Main prompt"></textarea><span class="dim wc"></span></details>
+  <details class="prompt" data-key="research"><summary><b>Research prompt</b> <span class="dim ver"></span></summary>
+    <div class="ph"><p class="dim">What the AI looks up about each game before it writes.</p><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+    <textarea spellcheck="false" aria-label="Research prompt"></textarea><span class="dim wc"></span></details>
+
   <p class="tip">Select games to start. Picking games sends no requests and uses no credits.</p>
   <div class="selbar">
     <label for="qG">Select Games</label>
@@ -35,11 +42,15 @@
     <button class="tab" data-f="clean">Clean <b></b></button>
     <button class="tab" data-f="flag">Flagged as AI <b></b></button>
     <button class="tab" data-f="sent">Sent to game approval <b></b></button>
+    <span class="spacer"></span>
+    <button class="btn" id="selClean">Select all clean</button>
+    <button class="btn go" id="apprClean">Approve all clean</button>
   </div>
 
   <div class="card">
     <table>
       <thead><tr>
+        <th><input type="checkbox" id="all" aria-label="Select every game in this list"></th>
         <th data-k="game">Game</th><th>Progress</th><th data-k="ai">AI score</th><th data-k="words">Words</th><th data-k="quality">Quality</th>
         <th data-k="tags">Tags</th><th data-k="shots">Screenshots</th><th data-k="meta">Meta</th><th>Status</th><th></th>
       </tr></thead>
@@ -47,6 +58,10 @@
     </table>
   </div>
   <p class="more"><button class="btn" id="more" hidden></button></p>
+</div>
+<div class="bulk" id="bulk" role="region" aria-label="Selected games">
+  <b id="selN"></b>
+  <button class="btn go" data-bulk="approve"></button><button class="btn re" data-bulk="regenerate"></button><button class="btn" data-bulk="undo"></button><button class="btn del" data-bulk="delete"></button><button class="btn" id="selNone">Clear</button>
 </div>
 <div class="pop" id="pop"></div>
 <dialog id="view"></dialog>

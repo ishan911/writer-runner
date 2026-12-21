@@ -8,6 +8,7 @@ const PAGE = 100; // rows drawn at once; the filters and counts are over all of 
 
 let rows = [], batch = null, limits = {}, filter = "all", sortKey = null, sortDown = true, shown = PAGE, pinned = null;
 const open = new Set(); // rows whose tags are unfolded
+const dirty = new Set(); // prompts typed in and not saved
 let cache = new Map(); // "text:1" / "screenshots:1" → a promise; emptied on refresh
 
 async function api(path, body) {
@@ -52,7 +53,7 @@ async function load() {
     render();
     return true;
   } catch (e) {
-    if (!rows.length) tb.innerHTML = `<tr><td colspan="10" class="none">${esc(e.message)}</td></tr>`;
+    if (!rows.length) tb.innerHTML = `<tr><td colspan="11" class="none">${esc(e.message)}</td></tr>`;
     toast(e.message);
     return false;
   } finally {
@@ -131,6 +132,7 @@ function row(r) {
   const tagLine = (name, count, cls) => `<button class="p ${cls}" data-do="tags" aria-expanded="${open.has(r.id)}"><span>${name}</span><span>${count}</span></button>`;
   const label = r.status === "running" ? `${esc(r.label)} <span class="pct" data-pct="${r.id}">${percent(r)}%</span>` : esc(r.label);
   return `<tr class="row ${r.status}" data-id="${r.id}">
+    <td><input type="checkbox" data-sel aria-label="Select ${esc(r.game)}"${isBusy(r) ? " disabled" : ""}></td>
     <td><div class="game">${cover}<div><div class="gname" title="${esc(r.game)}">${esc(r.game)}</div><div class="dim">${esc([r.engine, when(r.at)].filter(Boolean).join(" · "))}</div></div></div></td>
     <td>${progress(r)}</td>
     <td>${score(r)}</td>
@@ -140,12 +142,27 @@ function row(r) {
     <td><button class="num ${r.shots ? "" : "bad"}" data-pop="screenshots" aria-label="${r.shots} screenshots, show them">${r.shots}</button></td>
     <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span>`}</td>
     <td><span class="pill ${state}">${label}</span>${why}</td>
-    <td><button class="btn sm" data-do="view">View</button></td></tr>` + (open.has(r.id) ? `<tr class="detail"><td colspan="10">${chips(r)}</td></tr>` : "");
+    <td><div class="acts">${buttons(r)}</div></td></tr>` + (open.has(r.id) ? `<tr class="detail"><td colspan="11">${chips(r)}</td></tr>` : "");
+}
+
+const BIN = `<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10M9 9v5M11 9v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function buttons(r) {
+  const off = isBusy(r) ? " disabled" : "";
+  const main = r.status === "sent"
+    ? `<button class="btn sm" data-do="undo"${r.can_undo ? "" : ' disabled title="Approved before Undo existed, so the old text was not kept"'}>Undo</button>`
+    : `<button class="btn sm go" data-do="approve"${can.approve(r) ? "" : " disabled"}>Approve</button><button class="btn sm re" data-do="regenerate"${off}>Regenerate</button>`;
+  return `${main}<button class="btn sm" data-do="view">View</button><button class="bin" data-do="delete" title="Delete the text" aria-label="Delete the text of ${esc(r.game)}"${off}>${BIN}</button>`;
 }
 
 function chips(r) {
-  const list = (names, cls) => names.map((t) => `<span class="chip ${cls}">${esc(t)}</span>`).join("") || `<span class="dim">none</span>`;
-  return `<div class="chips"><b>Added</b>${list(r.added, "")}<b>Suggested</b>${list(r.suggested, "sg")}</div>`;
+  // A sent text's tags are on the game already; a busy one's are about to change.
+  const fixed = r.status === "sent" || isBusy(r);
+  const chip = (t, cls, title) => t.on_game || fixed
+    ? `<span class="chip ${t.on_game ? "" : cls}">${esc(t.name)}</span>`
+    : `<button class="chip ${cls}" data-tag="${t.id}" data-accept="${cls === "sg"}" title="${title}">${esc(t.name)}</button>`;
+  const list = (tags, cls, title) => tags.map((t) => chip(t, cls, title)).join("") || `<span class="dim">none</span>`;
+  return `<div class="chips" data-draft="${r.id}"><b>Added</b>${list(r.added, "ok", "Approve puts it on the game. Click to take it back")}<b>Suggested</b>${list(r.suggested, "sg", "Click to add it")}</div>`;
 }
 
 /** The rows on screen, kept while their HTML is the same: a batch changes a few
@@ -166,7 +183,7 @@ function nodes(r) {
 function render() {
   const list = visible();
   const els = list.slice(0, shown).flatMap(nodes);
-  if (!els.length) tb.innerHTML = `<tr><td colspan="10" class="none">Nothing here.</td></tr>`;
+  if (!els.length) tb.innerHTML = `<tr><td colspan="11" class="none">Nothing here.</td></tr>`;
   else if (els.length !== tb.children.length || els.some((e, i) => tb.children[i] !== e)) tb.replaceChildren(...els);
   $("more").hidden = list.length <= shown;
   $("more").textContent = `Show ${Math.min(PAGE, list.length - shown)} more`;
@@ -179,6 +196,7 @@ function render() {
     th.classList.toggle("on", on);
     th.ariaSort = on ? (sortDown ? "descending" : "ascending") : "none";
   }
+  syncSelected();
   const busy = rows.filter(isBusy).length;
   $("sub").textContent = `${rows.length} ${rows.length === 1 ? "game" : "games"} on this page${busy ? `, ${busy} still being written` : ""}.`;
 }
@@ -327,6 +345,8 @@ tb.addEventListener("click", (e) => {
     pinned = b;
   } else if (b.dataset.do === "view") {
     openView(rowOf(b));
+  } else if (DO[b.dataset.do]) {
+    DO[b.dataset.do]([rowOf(b)]);
   } else {
     const { id } = rowOf(b);
     if (!open.delete(id)) open.add(id);
@@ -468,9 +488,9 @@ function syncGenerate() {
 }
 
 /** Yes or no in a dialog of the page's own. */
-function ask(title, lines, yes) {
+function ask(title, lines, yes, cls = "go") {
   const box = $("ask");
-  box.innerHTML = `<h2>${esc(title)}</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join("")}<div class="foot"><button class="btn go" data-yes>${esc(yes)}</button><button class="btn" data-no>Cancel</button></div>`;
+  box.innerHTML = `<h2>${esc(title)}</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join("")}<div class="foot"><button class="btn ${cls}" data-yes>${esc(yes)}</button><button class="btn" data-no>Cancel</button></div>`;
   box.showModal();
   return new Promise((done) => {
     box.onclick = (e) => {
@@ -589,6 +609,223 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest(".dd")) closeLists();
 });
 addEventListener("keydown", (e) => e.key === "Escape" && closeLists());
+
+// ---- select, approve, undo, regenerate, delete --------------------------------
+
+const selected = new Set();
+let working = false; // one action at a time: its rows are about to change
+
+/** Which rows an action is for; Laravel has the last word. */
+const can = {
+  approve: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0,
+  regenerate: (r) => !isBusy(r) && r.status !== "sent",
+  undo: (r) => r.status === "sent" && r.can_undo,
+  delete: (r) => !isBusy(r),
+};
+const BULK = { approve: "Approve", regenerate: "Regenerate", undo: "Undo", delete: "Delete" };
+const chosen = () => rows.filter((r) => selected.has(r.id));
+
+function syncSelected() {
+  const there = new Set(rows.filter((r) => !isBusy(r)).map((r) => r.id));
+  for (const id of selected) if (!there.has(id)) selected.delete(id);
+  for (const box of tb.querySelectorAll("[data-sel]")) box.checked = selected.has(+box.closest("tr").dataset.id);
+  const list = visible().filter((r) => !isBusy(r)), n = list.filter((r) => selected.has(r.id)).length;
+  $("all").checked = n > 0 && n === list.length;
+  $("all").indeterminate = n > 0 && n < list.length;
+  $("bulk").classList.toggle("show", selected.size > 0);
+  $("selN").textContent = `${selected.size} selected`;
+  for (const b of document.querySelectorAll("[data-bulk]")) {
+    const c = chosen().filter(can[b.dataset.bulk]).length;
+    b.textContent = `${BULK[b.dataset.bulk]} ${c}`;
+    b.hidden = !c;
+    b.disabled = working;
+  }
+  const clean = rows.filter((r) => r.clean).length;
+  $("selClean").disabled = $("apprClean").disabled = !clean || working;
+}
+
+/** Sends the ids in parts, says how it went, and shows the rows as they are now. */
+async function send(what, list, body, said) {
+  if (working) return toast("Wait for the last action to finish.");
+  working = true;
+  syncSelected();
+  const done = [], refused = [];
+  try {
+    for (let i = 0; i < list.length; i += 25) {
+      if (list.length > 25) toast(`${BULK[what]}: ${i} of ${list.length} done`);
+      const d = await api(`/api/drafts/${what}`, { drafts: list.slice(i, i + 25).map((r) => r.id), ...body });
+      done.push(...d.done);
+      refused.push(...d.refused);
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+  for (const id of done) selected.delete(id);
+  working = false;
+  await again();
+  if (done.length) toast(done.length === 1 ? `${list.find((r) => r.id === done[0]).game}: ${said}` : `${done.length} games: ${said}`);
+  if (refused.length) tell(done.length ? `${refused.length} left as they were` : "Nothing was changed", refused.map((r) => `${r.game}: ${r.why}`));
+}
+
+/** The rows as they are now, without the full redraw a Refresh does. */
+async function again() {
+  try {
+    rows = (await api("/api/rows")).rows;
+    cache = new Map();
+    order();
+  } catch (e) {
+    toast(e.message);
+  }
+  render();
+}
+
+function tell(title, lines) {
+  $("ask").onclose = null;
+  $("ask").innerHTML = `<h2>${esc(title)}</h2><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul><div class="foot"><button class="btn" data-no>Close</button></div>`;
+  $("ask").onclick = (e) => (e.target === $("ask") || e.target.closest("[data-no]")) && $("ask").close();
+  if (!$("ask").open) $("ask").showModal();
+}
+
+const names = (list) => list.slice(0, 5).map((r) => r.game).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
+/** Why a row is not clean, as its Status column says it. */
+const why = (r) => (r.status === "attention" ? r.label : r.problem);
+
+const DO = {
+  async approve(list) {
+    list = list.filter(can.approve);
+    const not = list.filter((r) => !r.clean);
+    const lines = [`${list.length === 1 ? "It goes" : "They go"} to Game Approval. Nothing is published.`];
+    if (not.length) {
+      lines.push(...not.slice(0, 8).map((r) => `${r.game}: ${why(r)}`));
+      if (not.length > 8) lines.push(`and ${not.length - 8} more`);
+    }
+    const title = not.length ? (list.length === 1 ? "This text is not clean. Approve it anyway?" : `${not.length} of ${list.length} texts are not clean. Approve all anyway?`) : `Approve ${plural(list.length, "text", "texts")}?`;
+    // One clean text: one click, and Undo is right there.
+    if ((not.length || list.length > 1) && !(await ask(title, lines, not.length ? "Approve anyway" : "Approve"))) return;
+    await send("approve", list, { anyway: not.length > 0 }, "sent to Game Approval");
+  },
+  async undo(list) {
+    list = list.filter(can.undo);
+    if (list.length > 1 && !(await ask(`Undo ${list.length} approvals?`, ["Each game gets back the text, meta and tags it had before."], "Undo", ""))) return;
+    await send("undo", list, {}, "back as before Approve");
+  },
+  async delete(list) {
+    list = list.filter(can.delete);
+    const sent = list.filter((r) => r.status === "sent").length;
+    const lines = [names(list), "Only the text here is deleted. The games stay, and can be picked again."];
+    if (sent) lines.push(`${sent === list.length ? "It was" : `${sent} were`} sent to Game Approval already: that stays as it is, but can no longer be undone.`);
+    if (!(await ask(`Delete ${plural(list.length, "text", "texts")}?`, lines, "Delete", "del"))) return;
+    await send("delete", list, {}, "text deleted");
+  },
+  async regenerate(list) {
+    list = list.filter(can.regenerate);
+    const edited = list.filter((r) => r.edited), big = list.length > (info?.ask_over ?? 50);
+    const lines = [];
+    if (list.length > 1) lines.push(`Writes ${list.length} texts again and keeps their research. At most ${money(list.length)}.`);
+    if (edited.length) lines.push(`Edited by hand, which will be lost: ${names(edited)}`);
+    if (lines.length && !(await ask(`Regenerate ${plural(list.length, "text", "texts")}?`, lines, "Regenerate", "re"))) return;
+    if (working) return toast("Wait for the last action to finish.");
+    working = true;
+    syncSelected();
+    try {
+      await api("/api/drafts/regenerate", { drafts: list.map((r) => r.id), confirmed: big });
+      list.forEach((r) => selected.delete(r.id));
+      toast(`Writing ${plural(list.length, "text", "texts")} again`);
+    } catch (e) {
+      toast(e.message);
+    }
+    working = false;
+    await again();
+  },
+};
+
+tb.addEventListener("change", (e) => {
+  if (!e.target.matches("[data-sel]")) return;
+  const { id } = rowOf(e.target);
+  e.target.checked ? selected.add(id) : selected.delete(id);
+  syncSelected();
+});
+$("all").addEventListener("change", (e) => {
+  for (const r of visible()) if (!isBusy(r)) e.target.checked ? selected.add(r.id) : selected.delete(r.id);
+  syncSelected();
+});
+$("selNone").addEventListener("click", () => {
+  selected.clear();
+  syncSelected();
+});
+$("selClean").addEventListener("click", () => {
+  selected.clear();
+  for (const r of rows) if (r.clean) selected.add(r.id);
+  syncSelected();
+});
+$("apprClean").addEventListener("click", () => DO.approve(rows.filter((r) => r.clean)));
+for (const b of document.querySelectorAll("[data-bulk]")) b.addEventListener("click", () => DO[b.dataset.bulk](chosen()));
+
+/** A click on a tag, in the table or in View. */
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-tag]");
+  if (!t) return;
+  const box = t.closest(".chips"), id = +box.dataset.draft;
+  for (const c of box.querySelectorAll("[data-tag]")) c.disabled = true;
+  try {
+    await api(`/api/drafts/${id}/tag`, { tag: +t.dataset.tag, accept: t.dataset.accept === "true" });
+  } catch (err) {
+    toast(err.message);
+  }
+  await again();
+  drawn.delete(id); // its buttons were switched off
+  render();
+  const r = rows.find((x) => x.id === id);
+  if (view.contains(box) && r) box.outerHTML = chips(r);
+});
+
+// ---- prompts --------------------------------------------------------------------
+
+for (const box of document.querySelectorAll(".prompt")) {
+  const { key } = box.dataset, area = box.querySelector("textarea"), save = box.querySelector(".save"), reset = box.querySelector(".reset");
+  let saved = null;
+  const sync = () => {
+    const changed = saved !== null && area.value !== saved.text;
+    save.disabled = !changed || !area.value.trim();
+    reset.disabled = !changed;
+    box.querySelector(".wc").textContent = `${(area.value.match(/\S+/g) || []).length} words`;
+    box.querySelector(".ver").textContent = saved === null ? "" : (saved.version ? `v${saved.version}, saved by ${saved.saved}` : "built-in") + (changed ? " · not saved yet" : "");
+    dirty[changed ? "add" : "delete"](key);
+  };
+  const put = (p) => {
+    saved = { ...p, text: p.text.replace(/\r\n?/g, "\n") }; // as a textarea gives it back
+    area.value = saved.text;
+    sync();
+  };
+  area.disabled = true;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || saved) return;
+    try {
+      put((await api("/api/prompts"))[key]);
+      area.disabled = false;
+    } catch (e) {
+      toast(e.message);
+      box.open = false;
+    }
+  });
+  area.addEventListener("input", sync);
+  reset.addEventListener("click", () => put(saved));
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    const text = area.value;
+    try {
+      const p = await api("/api/prompts", { key, text, version: saved.version });
+      const typed = area.value; // he may have gone on typing
+      put(p);
+      if (typed !== text) area.value = typed;
+      toast(`Prompt saved (v${p.version})`);
+    } catch (e) {
+      toast(e.message);
+    }
+    sync();
+  });
+}
+addEventListener("beforeunload", (e) => dirty.size && e.preventDefault());
 
 loadStart();
 load().then(live);

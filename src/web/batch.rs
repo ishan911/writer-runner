@@ -125,9 +125,10 @@ pub async fn current(db: &Pool, cfg: &Config) -> Result<Option<Batch>> {
     for i in sqlx::query(items).bind(now_sql()).bind(id).fetch_all(db).await? {
         let (status, n): (String, _) = (i.try_get("status")?, int_col(&i, "n")?.unwrap_or(0));
         match status.as_str() {
-            "queued" => open.extend((0..n).map(|_| (0, 0))),
-            "running" => {
-                let at = (int_col(&i, "stage")?.unwrap_or(0).clamp(0, 3) as usize, int_col(&i, "spent")?.unwrap_or(0) * 1000);
+            "queued" | "running" => {
+                // Not begun, a rewrite is at the stage it will start from.
+                let spent = if status == "running" { int_col(&i, "spent")?.unwrap_or(0) * 1000 } else { 0 };
+                let at = (int_col(&i, "stage")?.unwrap_or(0).clamp(0, 3) as usize, spent);
                 open.extend((0..n).map(|_| at));
             }
             _ => {
