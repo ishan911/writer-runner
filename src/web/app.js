@@ -70,7 +70,7 @@ const isBusy = (r) => r.status === "running" || r.status === "queued";
 
 // ---- which rows, in which order ------------------------------------------
 
-const FILTERS = { all: () => true, clean: (r) => r.clean, flag: (r) => r.flagged, sent: (r) => r.status === "sent" };
+const FILTERS = { all: () => true, clean: (r) => r.clean, flag: (r) => r.flagged, fail: (r) => r.status === "attention" && r.ai === null, sent: (r) => r.status === "sent" };
 const tags = (r) => r.added.length + r.suggested.length;
 const KEYS = {
   game: (r) => r.game.toLowerCase(), ai: (r) => r.ai, words: (r) => r.words, quality: (r) => r.quality,

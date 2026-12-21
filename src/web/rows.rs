@@ -311,6 +311,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             at: r.try_get::<Option<String>, _>("at")?.filter(|_| !busy).map(|t| format!("{}Z", t.replacen(' ', "T", 1))).unwrap_or_default(),
             label: match r.try_get::<Option<String>, _>("error")? {
                 Some(e) if status == "attention" && e == CANCELLED => "Stopped part-way".into(),
+                Some(e) if status == "attention" && reason.as_deref() == Some("error") => why(&e).into(),
                 _ => label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
             },
             status: match status.as_str() {
@@ -390,6 +391,43 @@ fn label(status: &str, stage: i64, reason: Option<&str>, ai: Option<i64>, meta: 
             _ => "Something went wrong".into(),
         },
         _ => "Queued".into(),
+    }
+}
+
+/// A failure in a few words for the Status column. View has the message itself.
+fn why(error: &str) -> &'static str {
+    let e = error.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|p| e.contains(p));
+    if has(&["word count must be", "must be over 50 words"]) {
+        // Nearly always a game the research found little about.
+        "Text too short"
+    } else if has(&["no description in"]) {
+        "No text from the AI"
+    } else if has(&["stream ended", "timed out", "timeout"]) {
+        "AI answer cut off"
+    } else if has(&["rate_limit", "rate limit", " 429"]) {
+        "AI service was busy"
+    } else {
+        "Something went wrong"
+    }
+}
+
+#[cfg(test)]
+mod why_tests {
+    use super::why;
+
+    #[test]
+    fn a_failure_is_named_in_a_few_words() {
+        for (error, short) in [
+            (r#"Phrasly error 400: {"error":"Word count must be between 20 and 5,000 words."}"#, "Text too short"),
+            (r#"phrasly answered HTTP 400: {"error":"Text must be over 50 words and cannot exceed 15,000 characters."}"#, "Text too short"),
+            ("No description in the OpenAI answer.", "No text from the AI"),
+            ("OpenAI stream ended before the answer was complete.", "AI answer cut off"),
+            ("OpenAI error 429: rate_limit_exceeded", "AI service was busy"),
+            ("Phrasly error 500: x", "Something went wrong"),
+        ] {
+            assert_eq!(why(error), short, "{error}");
+        }
     }
 }
 
