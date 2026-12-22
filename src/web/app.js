@@ -811,43 +811,105 @@ document.addEventListener("click", async (e) => {
 
 // ---- prompts --------------------------------------------------------------------
 
+// Bold looks bold, as in Content Writer's prompt boxes (bsfg spec/description-writer.md,
+// "Bold in the prompt boxes is plain Markdown"): the prompt itself stays plain text with
+// **bold**, as saved and as sent to the AI. In: escape, then **x** -> <b>. Out, on every
+// edit: the box's DOM back to text. Paste is plain text only, so the only HTML in the box
+// is its own <b> and line breaks. The two functions are the same as Content Writer's.
+const mdToHtml = (t) => esc(t || "").replace(/\*\*([^\n]+?)\*\*/g, "<b>$1</b>");
+function htmlToMd(root) {
+  const runs = [];
+  const push = (text, bold) => {
+    const last = runs[runs.length - 1];
+    if (last && last.bold === bold) last.text += text;
+    else runs.push({ text, bold });
+  };
+  const isBold = (n, bold) => {
+    if (n.nodeName === "B" || n.nodeName === "STRONG") return true;
+    const w = n.style && n.style.fontWeight;
+    return w ? w === "bold" || parseInt(w, 10) >= 600 : bold;
+  };
+  const walk = (node, bold) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === 3) { push(n.nodeValue, bold); continue; }
+      if (n.nodeType !== 1) continue;
+      if (n.nodeName === "BR") { if (n !== root.lastChild) push("\n", false); continue; }
+      if ((n.nodeName === "DIV" || n.nodeName === "P") && runs.length && !runs[runs.length - 1].text.endsWith("\n")) push("\n", false);
+      walk(n, isBold(n, bold));
+    }
+  };
+  walk(root, false);
+  // Per line, with spaces outside the markers: "** x **" is not bold in Markdown.
+  return runs.map((r) => !r.bold ? r.text : r.text.split("\n").map((line) => {
+    const m = line.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    return m[2] ? m[1] + "**" + m[2] + "**" + m[3] : line;
+  }).join("\n")).join("").replace(/\u00a0/g, " ");
+}
+
 for (const box of document.querySelectorAll(".prompt")) {
-  const { key } = box.dataset, area = box.querySelector("textarea"), save = box.querySelector(".save"), reset = box.querySelector(".reset");
-  let saved = null;
+  const { key } = box.dataset, ed = box.querySelector(".rich"), save = box.querySelector(".save"), reset = box.querySelector(".reset"), bold = box.querySelector(".bold");
+  let saved = null, text = "";
   const sync = () => {
-    const changed = saved !== null && area.value !== saved.text;
-    save.disabled = !changed || !area.value.trim();
+    const changed = saved !== null && text !== saved.text;
+    save.disabled = !changed || !text.trim();
     reset.disabled = !changed;
-    box.querySelector(".wc").textContent = `${(area.value.match(/\S+/g) || []).length} words`;
+    box.querySelector(".wc").textContent = `${(text.replace(/\*\*/g, "").match(/\S+/g) || []).length} words`;
     box.querySelector(".ver").textContent = saved === null ? "" : (saved.version ? `v${saved.version}, saved by ${saved.saved}` : "built-in") + (changed ? " · not saved yet" : "");
     dirty[changed ? "add" : "delete"](key);
   };
+  const paint = (t) => {
+    text = t;
+    ed.innerHTML = mdToHtml(t);
+  };
   const put = (p) => {
-    saved = { ...p, text: p.text.replace(/\r\n?/g, "\n") }; // as a textarea gives it back
-    area.value = saved.text;
+    // As the box gives it back, so an untouched prompt is not "changed".
+    paint(p.text.replace(/\r\n?/g, "\n"));
+    saved = { ...p, text: htmlToMd(ed) };
+    text = saved.text;
     sync();
   };
-  area.disabled = true;
   box.addEventListener("toggle", async () => {
     if (!box.open || saved) return;
     try {
       put((await api("/api/prompts"))[key]);
-      area.disabled = false;
+      ed.contentEditable = "true";
+      bold.disabled = false;
     } catch (e) {
       toast(e.message);
       box.open = false;
     }
   });
-  area.addEventListener("input", sync);
+  const toBold = () => {
+    const s = getSelection();
+    if (!s.rangeCount || s.isCollapsed || !ed.contains(s.anchorNode)) return toast("Select some words in the prompt first");
+    // The box and the page would otherwise jump to the bottom.
+    const top = ed.scrollTop, pageY = scrollY;
+    document.execCommand("bold");
+    ed.scrollTop = top;
+    scrollTo({ top: pageY });
+  };
+  try { document.execCommand("styleWithCSS", false, false); } catch {}
+  ed.addEventListener("input", () => { text = htmlToMd(ed); sync(); });
+  ed.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") { e.preventDefault(); toBold(); }
+    else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); document.execCommand("insertLineBreak"); }
+  });
+  ed.addEventListener("paste", (e) => {
+    e.preventDefault();
+    document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+  });
+  ed.addEventListener("drop", (e) => e.preventDefault());
+  // mousedown, not click: a click would take the selection away first.
+  bold.addEventListener("mousedown", (e) => { e.preventDefault(); toBold(); });
   reset.addEventListener("click", () => put(saved));
   save.addEventListener("click", async () => {
     save.disabled = true;
-    const text = area.value;
+    const sent = text;
     try {
-      const p = await api("/api/prompts", { key, text, version: saved.version });
-      const typed = area.value; // he may have gone on typing
+      const p = await api("/api/prompts", { key, text: sent, version: saved.version });
+      const typed = text; // he may have gone on typing
       put(p);
-      if (typed !== text) area.value = typed;
+      if (typed !== sent) { paint(typed); }
       toast(`Prompt saved (v${p.version})`);
     } catch (e) {
       toast(e.message);

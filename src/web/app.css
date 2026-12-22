@@ -155,7 +155,11 @@ button.chip:disabled { cursor: default; box-shadow: none; }
 .prompt summary { padding: 11px 14px; cursor: pointer; }
 .prompt .ph { display: flex; gap: 8px; align-items: center; padding: 0 14px 10px; }
 .prompt .ph p { flex: 1; margin: 0; }
-.prompt textarea { display: block; width: calc(100% - 28px); margin: 0 14px; min-height: 320px; resize: vertical; border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px; font: inherit; font-size: 13px; line-height: 1.6; color: inherit; }
+.prompt .rich { width: calc(100% - 28px); margin: 0 14px; min-height: 320px; max-height: 70vh; overflow: auto; resize: vertical; border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; outline: none; cursor: text; }
+.prompt .rich:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, .18); }
+.prompt .rich[contenteditable="false"] { cursor: default; color: #71717a; }
+.prompt .rich b, .prompt .rich strong { font-weight: 800; }
+.prompt .bold { min-width: 32px; }
 .prompt .wc { display: block; padding: 6px 14px 10px; text-align: right; }
 .prompt + .tip { margin-top: 16px; }
 
