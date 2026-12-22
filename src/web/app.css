@@ -7,6 +7,7 @@ body { margin: 0; font: 14px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Sego
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 h1 { font-size: 20px; margin: 0 0 4px; }
 .sub { color: #6b7280; margin: 0 0 16px; }
+.hright { display: flex; align-items: flex-start; gap: 14px; }
 .who { display: flex; flex-direction: column; align-items: flex-end; font-size: 13px; }
 .who span { color: #6b7280; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
@@ -187,6 +188,8 @@ td .pill + .dim { white-space: normal; max-width: 130px; }
 .seg { display: inline-flex; gap: 4px; padding: 4px; background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; margin-bottom: 16px; }
 .seg button { border: 0; background: none; padding: 7px 14px; border-radius: 7px; font: inherit; font-weight: 600; color: #3f3f46; cursor: pointer; }
 .seg button.on { background: #2563eb; color: #fff; }
+.seg.scope { margin: 0 0 10px; }
+.seg.scope b { font-weight: 500; opacity: .75; margin-left: 4px; }
 body.tagview #bulk { display: none !important; }
 
 /* The Tag footer text tab. */

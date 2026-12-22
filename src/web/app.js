@@ -6,7 +6,7 @@ const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const tb = $("tb"), pop = $("pop"), view = $("view");
 const PAGE = 100; // rows drawn at once; the filters and counts are over all of them
 
-let rows = [], batch = null, limits = {}, filter = "all", sortKey = null, sortDown = true, shown = PAGE, pinned = null;
+let rows = [], batch = null, limits = {}, filter = "all", scope = "batch", sortKey = null, sortDown = true, shown = PAGE, pinned = null;
 const open = new Set(); // rows whose tags are unfolded
 const dirty = new Set(); // prompts typed in and not saved
 let cache = new Map(); // "text:1" / "screenshots:1" → a promise; emptied on refresh
@@ -77,8 +77,15 @@ const KEYS = {
   tags, shots: (r) => r.shots, meta: (r) => (r.meta_ok ? 1 : 0),
 };
 
+// The current batch's games, or the earlier ones. Danny checks a batch while it
+// is written; with every text since the start on one list, that list only grew
+// (owner, 2026-12-22). Earlier texts stay a click away, nothing is hidden for good.
+// Before any batch was started here there is no split.
+const inBatch = (r) => !!batch && r.run === batch.id;
+const scoped = () => (batch ? rows.filter((r) => inBatch(r) === (scope === "batch")) : rows);
+
 function visible() {
-  const list = rows.filter(FILTERS[filter]);
+  const list = scoped().filter(FILTERS[filter]);
   if (!sortKey) return list; // as order() left them
   const key = KEYS[sortKey];
   return list.sort((a, b) => {
@@ -197,7 +204,13 @@ function render() {
   $("more").textContent = `Show ${Math.min(PAGE, list.length - shown)} more`;
   for (const t of document.querySelectorAll(".tab")) {
     t.classList.toggle("on", t.dataset.f === filter);
-    t.querySelector("b").textContent = rows.filter(FILTERS[t.dataset.f]).length;
+    t.querySelector("b").textContent = scoped().filter(FILTERS[t.dataset.f]).length;
+  }
+  const mine = batch ? rows.filter(inBatch).length : 0;
+  $("scope").hidden = !batch;
+  for (const b of $("scope").querySelectorAll("button")) {
+    b.classList.toggle("on", b.dataset.s === scope);
+    b.querySelector("b").textContent = b.dataset.s === "batch" ? mine : rows.length - mine;
   }
   for (const th of document.querySelectorAll("th[data-k]")) {
     const on = th.dataset.k === sortKey;
@@ -205,8 +218,9 @@ function render() {
     th.ariaSort = on ? (sortDown ? "descending" : "ascending") : "none";
   }
   syncSelected();
-  const busy = rows.filter(isBusy).length;
-  $("sub").textContent = `${rows.length} ${rows.length === 1 ? "game" : "games"} on this page${busy ? `, ${busy} still being written` : ""}.`;
+  const here = scoped(), busy = here.filter(isBusy).length;
+  const where = !batch ? "on this page" : scope === "batch" ? "in the latest batch" : "from earlier batches";
+  $("sub").textContent = `${here.length} ${here.length === 1 ? "game" : "games"} ${where}${busy ? `, ${busy} still being written` : ""}.`;
 }
 
 // ---- the text, with the links "Add tag links" would make in bold ----------
@@ -362,6 +376,16 @@ tb.addEventListener("click", (e) => {
     render();
   }
 });
+$("scope").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b || b.dataset.s === scope) return;
+  scope = b.dataset.s;
+  filter = "all";
+  shown = PAGE;
+  selected.clear(); // a bulk action only on games in view
+  hide();
+  render();
+});
 $("tabs").addEventListener("click", (e) => {
   const t = e.target.closest(".tab");
   if (!t) return;
@@ -446,6 +470,12 @@ const duration = (ms) => (ms < 60000 ? "less than a minute" : `about ${Math.roun
 function progressBar(b) {
   const was = batch;
   batch = b;
+  // A new batch: its games become the list.
+  if ((was && was.id) !== (b && b.id)) {
+    scope = "batch";
+    shown = PAGE;
+    render();
+  }
   const on = b && (b.status === "running" || b.status === "paused" || b.busy > 0);
   $("runbar").classList.toggle("show", !!on);
   syncGenerate();
@@ -535,6 +565,7 @@ $("genGo").addEventListener("click", async () => {
     picked.clear();
     lists.forEach((l) => l.draw());
     filter = "all";
+    scope = "batch";
     render();
   } catch (e) {
     toast(e.message);
@@ -620,7 +651,7 @@ function closeLists() {
     d.querySelector(".ddb").ariaExpanded = "false";
   }
 }
-const lists = [picker("ddG", "main", "Search or select games..."), picker("ddF", "f95", "Search or select F95 games...")];
+const lists = [picker("ddG", "main", "Search or select games..."), picker("ddF", "f95", "Search or select Vote games...")];
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".dd")) closeLists();
 });
@@ -640,7 +671,7 @@ const can = {
   delete: (r) => !isBusy(r) && r.deeper !== "running",
 };
 /** Few tags, and not looked for before: a second search finds the same. */
-const lowTags = () => rows.filter((r) => can.deeper(r) && r.deeper !== "done" && tags(r) < limits.min_tags);
+const lowTags = () => scoped().filter((r) => can.deeper(r) && r.deeper !== "done" && tags(r) < limits.min_tags);
 const BULK = { approve: "Approve", regenerate: "Regenerate", deeper: "Research deeper (tags only)", undo: "Undo", delete: "Delete" };
 const chosen = () => rows.filter((r) => selected.has(r.id));
 
@@ -659,7 +690,7 @@ function syncSelected() {
     b.hidden = !c;
     b.disabled = working;
   }
-  const clean = rows.filter((r) => r.clean && can.approve(r)).length;
+  const clean = scoped().filter((r) => r.clean && can.approve(r)).length;
   $("selClean").disabled = $("apprClean").disabled = !clean || working;
   const low = lowTags().length;
   $("deepLow").hidden = !low;
@@ -784,11 +815,11 @@ $("selNone").addEventListener("click", () => {
 });
 $("selClean").addEventListener("click", () => {
   selected.clear();
-  for (const r of rows) if (r.clean && can.approve(r)) selected.add(r.id);
+  for (const r of scoped()) if (r.clean && can.approve(r)) selected.add(r.id);
   syncSelected();
 });
 $("deepLow").addEventListener("click", () => DO.deeper(lowTags()));
-$("apprClean").addEventListener("click", () => DO.approve(rows.filter((r) => r.clean)));
+$("apprClean").addEventListener("click", () => DO.approve(scoped().filter((r) => r.clean)));
 for (const b of document.querySelectorAll("[data-bulk]")) b.addEventListener("click", () => DO[b.dataset.bulk](chosen()));
 
 /** A click on a tag, in the table or in View. */

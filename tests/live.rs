@@ -49,7 +49,7 @@ async fn site(name: &str, laravel: &str) -> Option<(axum::Router, Pool)> {
             (1, 1, 'running', 1, 1, NULL, '2026-12-01 10:00:00'), (2, 2, 'running', 0, 0, NULL, '2026-12-01 10:00:00'),
             (3, 3, 'waiting', NULL, 0, NULL, '2026-12-01 10:00:00'), (4, 4, 'ready', NULL, 3, 'Some text.', '2026-12-01 10:00:00')",
         "INSERT INTO writer_runs (id, source, status, total) VALUES (7, 'page', 'running', 2), (8, 'batch', 'running', 1)",
-        "INSERT INTO writer_run_items (run_id, draft_id, status, stage) VALUES (7, 1, 'running', 1), (7, 2, 'queued', NULL)",
+        "INSERT INTO writer_run_items (run_id, draft_id, status, stage) VALUES (7, 1, 'running', 1), (7, 2, 'queued', NULL), (8, 4, 'done', 3)",
     ] {
         sqlx::query(sql).execute(&db).await.unwrap();
     }
@@ -78,9 +78,11 @@ async fn the_page_hears_of_rows_as_they_change() {
     };
 
     let first = next().await;
-    let mut rows: Vec<_> = first["rows"].as_array().unwrap().iter().map(|r| (r["game"].as_str().unwrap(), r["status"].as_str().unwrap(), r["at"].as_str().unwrap())).collect();
+    let mut rows: Vec<_> = first["rows"].as_array().unwrap().iter().map(|r| (r["game"].as_str().unwrap(), r["status"].as_str().unwrap(), r["at"].as_str().unwrap(), r["run"].as_i64())).collect();
     rows.sort();
-    assert_eq!(rows, [("Four", "ready", "2026-12-01T10:00:00Z"), ("One", "running", ""), ("Two", "queued", "")]);
+    // Each row names the page batch that wrote it, so the page can show that
+    // batch alone; Four was written by the Writer queue's batch, not the page's.
+    assert_eq!(rows, [("Four", "ready", "2026-12-01T10:00:00Z", None), ("One", "running", "", Some(7)), ("Two", "queued", "", Some(7))]);
     let b = &first["batch"];
     // The page's own batch, not the newer one from the Writer queue.
     assert_eq!((&b["id"], &b["total"], &b["done"], &b["busy"]), (&json!(7), &json!(2), &json!(0), &json!(2)));

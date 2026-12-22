@@ -127,6 +127,10 @@ pub struct Row {
     pub engine: String,
     /// When the text was finished (or last changed), UTC.
     pub at: String,
+    /// The last batch started on this page that wrote it; None if only
+    /// Content Writer did. The page shows the current batch's games and keeps
+    /// the rest behind "Earlier", or the list grows with every batch.
+    pub run: Option<i64>,
     /// ready, attention, running, waiting, queued, or sent (approved).
     pub status: &'static str,
     /// The stage running now (0 to 3), or the last one done.
@@ -258,10 +262,12 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
                 CAST(COALESCE(d.finished_at, d.updated_at, d.created_at) AS CHAR) AS at,
-                d.error, w.draft_id IS NOT NULL AS queued, w.stage AS from_stage, g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
+                d.error, w.draft_id IS NOT NULL AS queued, w.stage AS from_stage, b.run, g.name AS game, CAST(IF(e.deleted_at IS NULL, IF(e.slug = 'iframe', 'Html', e.name), NULL) AS CHAR) AS engine
          FROM description_drafts d JOIN games g ON g.id = d.game_id LEFT JOIN engines e ON e.id = g.engine_id
          LEFT JOIN (SELECT i.draft_id, MAX(i.stage) AS stage FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
                     WHERE i.status = 'queued' AND r.status IN ('running', 'paused') GROUP BY i.draft_id) w ON w.draft_id = d.id
+         LEFT JOIN (SELECT i.draft_id, MAX(i.run_id) AS run FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
+                    WHERE r.source = 'page' GROUP BY i.draft_id) b ON b.draft_id = d.id
          WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];
@@ -309,6 +315,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             engine: r.try_get::<Option<String>, _>("engine")?.unwrap_or_default(),
             // While it runs this changes with every note; the page shows no time then.
             at: r.try_get::<Option<String>, _>("at")?.filter(|_| !busy).map(|t| format!("{}Z", t.replacen(' ', "T", 1))).unwrap_or_default(),
+            run: int_col(&r, "run")?,
             label: match r.try_get::<Option<String>, _>("error")? {
                 Some(e) if status == "attention" && e == CANCELLED => "Stopped part-way".into(),
                 Some(e) if status == "attention" && reason.as_deref() == Some("error") => why(&e).into(),
