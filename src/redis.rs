@@ -40,6 +40,13 @@ pub struct Command {
     pub run_id: Option<i64>,
     #[serde(default)]
     pub queued_at: Option<String>,
+    /// write_tag: the tag_texts row, its run token and the step to start at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_text_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 impl Redis {

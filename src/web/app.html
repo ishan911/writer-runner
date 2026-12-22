@@ -13,62 +13,118 @@
     <div class="who"><b>{{site}}</b><span>{{user}}</span></div>
   </header>
 
-  <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
-    <div class="ph"><p class="dim">How to write the text, and what to fix after Phrasly. Used from the next text on.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
-    <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Main prompt"></div><span class="dim wc"></span></details>
-  <details class="prompt" data-key="research"><summary><b>Research prompt</b> <span class="dim ver"></span></summary>
-    <div class="ph"><p class="dim">What the AI looks up about each game before it writes.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
-    <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Research prompt"></div><span class="dim wc"></span></details>
-
-  <p class="tip">Select games to start. Picking games sends no requests and uses no credits.</p>
-  <div class="selbar">
-    <label for="qG">Select Games</label>
-    <div class="dd" id="ddG"><button class="ddb" aria-expanded="false"><span>Search or select games...</span><b>&#8964;</b></button>
-      <div class="ddm"><input type="text" id="qG" placeholder="Search games" autocomplete="off"><div class="ddl"></div></div></div>
-    <label class="f95" for="qF">F95 Games</label>
-    <div class="dd f95" id="ddF"><button class="ddb" aria-expanded="false"><span>Search or select F95 games...</span><b>&#8964;</b></button>
-      <div class="ddm"><input type="text" id="qF" placeholder="Search F95 games" autocomplete="off"><div class="ddl"></div></div></div>
-    <span class="gen" id="gen">
-      <button class="gn" data-n="10">10</button><button class="gn" data-n="25">25</button><button class="gn" data-n="50">50</button><button class="gn" data-n="100">100</button><button class="gn" data-n="500">500</button>
-      <button class="btn go" id="genGo" disabled><span id="genMain">Generate</span><small id="genNote">Loading…</small></button>
-    </span>
-    <span class="spacer"></span>
-    <button class="btn" id="refresh">&#8635; Refresh Game Data</button>
+  <div class="siterow">
+    <label for="siteSel">Select a site</label>
+    <select id="siteSel"><option>{{site}}</option></select>
+    <span id="addRow" hidden><input type="text" id="siteNew" placeholder="example.com" aria-label="New site address" autocomplete="off"><button class="btn sm go" id="siteAdd">Add site</button><button class="btn sm" id="siteCancel">Cancel</button></span>
+    <span class="dim" id="siteNote" role="status"></span>
   </div>
-  <div class="runbar" id="runbar"><b id="runtxt"></b><div class="track"><div class="fill" id="runfill"></div></div><span class="dim" id="runleft"></span><button class="btn sm" id="runstop">Stop</button></div>
+  <div class="seg" role="tablist" aria-label="What to write"><button role="tab" id="segGame" aria-selected="true" class="on">Game descriptions</button><button role="tab" id="segTag" aria-selected="false">Tag footer text</button></div>
 
-  <div class="toolbar" id="tabs">
-    <button class="tab on" data-f="all">All <b></b></button>
-    <button class="tab" data-f="clean">Clean <b></b></button>
-    <button class="tab" data-f="flag">Flagged as AI <b></b></button>
-    <button class="tab" data-f="fail">Could not finish <b></b></button>
-    <button class="tab" data-f="sent">Sent to game approval <b></b></button>
-    <span class="spacer"></span>
-    <button class="btn deeper" id="deepLow" hidden></button>
-    <button class="btn" id="selClean">Select all clean</button>
-    <button class="btn go" id="apprClean">Approve all clean</button>
+  <div id="viewGame">
+    <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
+      <div class="ph"><p class="dim">How to write the text, and what to fix after Phrasly. Used from the next text on.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Main prompt"></div><span class="dim wc"></span></details>
+    <details class="prompt" data-key="research"><summary><b>Research prompt</b> <span class="dim ver"></span></summary>
+      <div class="ph"><p class="dim">What the AI looks up about each game before it writes.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Research prompt"></div><span class="dim wc"></span></details>
+
+    <p class="tip">Select games to start. Picking games sends no requests and uses no credits.</p>
+    <div class="selbar">
+      <label for="qG">Select Games</label>
+      <div class="dd" id="ddG"><button class="ddb" aria-expanded="false"><span>Search or select games...</span><b>&#8964;</b></button>
+        <div class="ddm"><input type="text" id="qG" placeholder="Search games" autocomplete="off"><div class="ddl"></div></div></div>
+      <label class="f95" for="qF">F95 Games</label>
+      <div class="dd f95" id="ddF"><button class="ddb" aria-expanded="false"><span>Search or select F95 games...</span><b>&#8964;</b></button>
+        <div class="ddm"><input type="text" id="qF" placeholder="Search F95 games" autocomplete="off"><div class="ddl"></div></div></div>
+      <span class="gen" id="gen">
+        <button class="gn" data-n="10">10</button><button class="gn" data-n="25">25</button><button class="gn" data-n="50">50</button><button class="gn" data-n="100">100</button><button class="gn" data-n="500">500</button>
+        <button class="btn go" id="genGo" disabled><span id="genMain">Generate</span><small id="genNote">Loading…</small></button>
+      </span>
+      <span class="spacer"></span>
+      <button class="btn" id="refresh">&#8635; Refresh Game Data</button>
+    </div>
+    <div class="runbar" id="runbar"><b id="runtxt"></b><div class="track"><div class="fill" id="runfill"></div></div><span class="dim" id="runleft"></span><button class="btn sm" id="runstop">Stop</button></div>
+
+    <div class="toolbar" id="tabs">
+      <button class="tab on" data-f="all">All <b></b></button>
+      <button class="tab" data-f="clean">Clean <b></b></button>
+      <button class="tab" data-f="flag">Flagged as AI <b></b></button>
+      <button class="tab" data-f="fail">Could not finish <b></b></button>
+      <button class="tab" data-f="sent">Sent to game approval <b></b></button>
+      <span class="spacer"></span>
+      <button class="btn deeper" id="deepLow" hidden></button>
+      <button class="btn" id="selClean">Select all clean</button>
+      <button class="btn go" id="apprClean">Approve all clean</button>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead><tr>
+          <th><input type="checkbox" id="all" aria-label="Select every game in this list"></th>
+          <th data-k="game">Game</th><th>Progress</th><th data-k="ai">AI score</th><th data-k="words">Words</th><th data-k="quality">Quality</th>
+          <th data-k="tags">Tags</th><th data-k="shots">Screenshots</th><th data-k="meta">Meta</th><th>Status</th><th></th>
+        </tr></thead>
+        <tbody id="tb"></tbody>
+      </table>
+    </div>
+    <p class="more"><button class="btn" id="more" hidden></button></p>
   </div>
 
-  <div class="card">
-    <table>
-      <thead><tr>
-        <th><input type="checkbox" id="all" aria-label="Select every game in this list"></th>
-        <th data-k="game">Game</th><th>Progress</th><th data-k="ai">AI score</th><th data-k="words">Words</th><th data-k="quality">Quality</th>
-        <th data-k="tags">Tags</th><th data-k="shots">Screenshots</th><th data-k="meta">Meta</th><th>Status</th><th></th>
-      </tr></thead>
-      <tbody id="tb"></tbody>
-    </table>
+  <div id="viewTag" hidden>
+    <details class="prompt" data-key="tag_text"><summary><b>Tag Text Prompt</b> <span class="dim ver"></span></summary>
+      <div class="ph"><p class="dim">A separate prompt from the game descriptions. It tells the AI how to write the footer text for any tag that's imported.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Tag text prompt"></div><span class="dim wc"></span></details>
+    <details class="prompt" data-key="tag_text_final"><summary><b>Final Step Prompt</b> <span class="dim ver"></span></summary>
+      <div class="ph"><p class="dim">Step 3: what the AI does to the Phrasly text. It gets the Tag Text Prompt above, then this one, and edits the step 2 text with the step 1 draft for meaning.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Final step prompt"></div><span class="dim wc"></span></details>
+
+    <section class="tcard" aria-labelledby="tImpH">
+      <div class="thd"><div><h2 id="tImpH">Import tags</h2><p class="dim">Paste the whole list into the box, press Submit, and the tags appear in the results list below.</p></div>
+        <span class="spacer"></span><button class="btn" disabled title="Danny explains this one separately">Import hyperlink script</button><button class="btn go" id="tSubmit">Submit (0 tags)</button></div>
+      <label class="lbl" for="tIn">Paste your tags here</label>
+      <div class="tagbox" id="tBox"><div class="tchips" id="tChips"></div><input id="tIn" type="text" placeholder="New tag" autocomplete="off"></div>
+      <p class="dim">Paste a list separated by commas, or one per line. Duplicates are skipped. Hold the delete key to remove tags one after another. <b id="tCount">0 tags</b></p>
+      <p class="imsg" id="tMsg" role="status" hidden></p>
+    </section>
+
+    <section class="tcard" id="tResults" aria-labelledby="tResH">
+      <div class="thd"><h2 id="tResH">Results</h2>
+        <div class="tprog"><div class="track"><div class="fill" id="tBar"></div></div><span id="tProg">Loading…</span></div>
+        <span class="spacer"></span>
+        <label class="openctl" id="tOpenL">Open at once <select id="tOpenN"><option value="0">None</option><option>3</option><option>5</option><option>10</option><option>25</option><option>50</option></select></label>
+        <button class="btn" id="tClose">Close all</button><button class="btn" id="tExport">Export all (CSV)</button></div>
+      <div class="toolbar"><span id="tFilters"></span><span class="spacer"></span><input class="find" id="tFind" type="search" placeholder="Find a tag..." aria-label="Find a tag"></div>
+      <div class="card"><table class="ttable">
+        <thead><tr><th><input type="checkbox" id="tAll" aria-label="Select every tag in this list"></th>
+          <th data-t="name">Tag</th><th data-t="status">Status</th><th data-t="words">Words</th><th data-t="ai">AI score</th><th data-t="quality">Writing Quality Score</th><th>Preview</th><th></th></tr></thead>
+        <tbody id="tList"><tr><td colspan="8" class="none">Loading…</td></tr></tbody>
+      </table></div>
+      <div class="tfoot">
+        <button class="btn sm" id="tSelAll">Select all</button><button class="btn sm" id="tSelNone">Clear</button>
+        <b id="tSelN"></b><span class="dim" id="tShowing"></span><span class="spacer"></span>
+        <button class="btn sm del" id="tDelete">Delete selected</button>
+        <label class="openctl" title="Rerun the ticked tags, written ones too, from this step. Every step after it runs again.">Rerun from
+          <select id="tFrom" aria-label="Rerun from step"><option value="final">Step 3: Final only</option><option value="humanize">Step 2: Phrasly + Final</option><option value="draft">Step 1: all three steps</option></select></label>
+        <button class="btn sm re" id="tRerun">Rerun selected</button>
+        <button class="btn sm go" id="tRun" disabled>Select tags to run</button>
+      </div>
+    </section>
+    <p class="dim note">Nothing on this tab is published to the site: the texts stay here until you copy them or export the CSV. Every paid call (the AI, Phrasly, the AI check) starts from Run Selected, Rerun selected or a Regenerate button.</p>
   </div>
-  <p class="more"><button class="btn" id="more" hidden></button></p>
 </div>
 <div class="bulk" id="bulk" role="region" aria-label="Selected games">
   <b id="selN"></b>
   <button class="btn go" data-bulk="approve"></button><button class="btn re" data-bulk="regenerate"></button><button class="btn" data-bulk="deeper"></button><button class="btn" data-bulk="undo"></button><button class="btn del" data-bulk="delete"></button><button class="btn" id="selNone">Clear</button>
+</div>
+<div class="bulk" id="bulkTag" role="region" aria-label="Selected tags">
+  <b id="tBulkN"></b><button class="btn go" id="tBulkDone">Mark selected as done</button><button class="btn re" id="tBulkRerun">Regenerate all Selected</button><button class="btn" id="tBulkNone">Clear</button>
 </div>
 <div class="pop" id="pop"></div>
 <dialog id="view"></dialog>
 <dialog id="ask" class="ask"></dialog>
 <div class="toast" id="toast" role="status"></div>
 <script src="/app.js?v={{version}}"></script>
+<script src="/tags.js?v={{version}}"></script>
 </body>
 </html>

@@ -48,6 +48,9 @@ impl Fragments<'_> {
     pub fn cg(&self, name: &str) -> String {
         self.get("ContentGenerator", name)
     }
+    pub fn tg(&self, name: &str) -> String {
+        self.get("TagTextGenerator", name)
+    }
 }
 
 static VERSION_GROUP: LazyLock<Regex> = LazyLock::new(|| {

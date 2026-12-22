@@ -193,6 +193,21 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
                     n.fetch_sub(1, Ordering::Relaxed);
                 });
             }
+            // One tag footer text, claimed by Laravel (TagTextWriter::claim).
+            "write_tag" => {
+                let (Some(id), Some(token), Some(from)) = (cmd.tag_text_id, cmd.token.clone(), cmd.from.clone()) else {
+                    tracing::warn!(raw, "write_tag without tag_text_id, token or from, dropped");
+                    let _ = queue.ack(&raw).await;
+                    continue;
+                };
+                let (ctx, n) = (ctx.clone(), in_flight.clone());
+                n.fetch_add(1, Ordering::Relaxed);
+                tasks.spawn(async move {
+                    pipeline::tag_text::run(&ctx, id, &token, &from, cmd.fresh).await;
+                    let _ = ctx.redis.ack(&raw).await;
+                    n.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
             op @ ("pause_run" | "resume_run" | "cancel_run") => {
                 let status = match op {
                     "pause_run" => "paused",
@@ -241,6 +256,16 @@ async fn requeue_orphans(ctx: &Ctx, queue: &Redis) -> Result<usize> {
         if c.op == "research_tags" {
             // It looks for its mark itself, so a reported one is not paid again.
             kept.push(c);
+            continue;
+        }
+        if c.op == "write_tag" {
+            // Still claimed by this run: go on from where it got to.
+            if let (Some(id), Some(token), Some(from)) = (c.tag_text_id, c.token.clone(), c.from.clone())
+                && pipeline::tag_text::still_claimed(&ctx.db, id, &token).await?
+            {
+                let from = pipeline::tag_text::resume_from(&ctx.db, id, &from).await?;
+                kept.push(Command { from: Some(from), ..c });
+            }
             continue;
         }
         if c.op != "run_stage" {

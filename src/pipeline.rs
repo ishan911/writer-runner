@@ -6,6 +6,7 @@
 //! Writer's drawer, the Writer queue and Danny read it, and some of it is
 //! matched on (spec/description-writer.md).
 
+pub mod tag_text;
 pub mod tags;
 
 use crate::config::{Config, as_float, as_int, truthy};
@@ -772,19 +773,27 @@ fn fake_humanize(t: &str) -> String {
 /// `PipelineStep::aiScore` through `SiteAiDetector::score`: cached under
 /// `detect2:<driver>` as `{score, classes}`.
 async fn ai_score(ctx: &Ctx, draft_id: i64, stage: i64, txt: &str, usage: &StageUsage) -> Result<(i64, Value), StageError> {
+    let (score, classes, cached) = detect(ctx, txt, usage).await?;
+    if cached {
+        db::activity(&ctx.db, draft_id, stage, "note", None, Some("AI % reused (cached)"), None).await;
+    }
+    Ok((score, classes))
+}
+
+/// The detector behind its cap, through the cache. Also the tag texts' (true: reused).
+pub(crate) async fn detect(ctx: &Ctx, txt: &str, usage: &StageUsage) -> Result<(i64, Value, bool), CallError> {
     let kind = format!("detect2:{}", ctx.detector.name);
     if let Some(hit) = ctx.redis.result_get(&kind, txt).await.filter(|v| v.is_object()) {
-        db::activity(&ctx.db, draft_id, stage, "note", None, Some("AI % reused (cached)"), None).await;
         let score = as_float(&hit["score"]).unwrap_or(0.0) as i64;
-        return Ok((score, hit["classes"].clone()));
+        return Ok((score, hit["classes"].clone(), true));
     }
     let d = {
-        let _p = ctx.caps.detector.acquire().await.map_err(|e| service(&e.to_string()))?;
+        let _p = ctx.caps.detector.acquire().await.map_err(|e| CallError::Service(e.to_string()))?;
         ctx.detector.detect(txt, usage).await?
     };
     let classes = d.classes.clone().unwrap_or(Value::Null);
     ctx.redis.result_put(&kind, txt, &json!({"score": d.score, "classes": classes})).await;
-    Ok((d.score, classes))
+    Ok((d.score, classes, false))
 }
 
 // ---- stage 3 ---------------------------------------------------------------

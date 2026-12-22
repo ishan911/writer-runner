@@ -25,7 +25,7 @@ use html_escape::encode_double_quoted_attribute as attr;
 use html_escape::encode_text as text;
 use futures::Stream;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -86,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/", get(home))
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
+        .route("/tags.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("tags.js")) }))
         .route("/api/rows", get(list))
         .route("/api/live", get(live))
         .route("/api/start", get(start))
@@ -99,6 +100,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/drafts/deeper", post(deeper))
         .route("/api/drafts/{id}/tag", post(tag))
         .route("/api/prompts", get(prompts).post(save_prompt))
+        .route("/api/sites", post(add_site))
+        .route("/api/tags/{action}", post(tags))
+        .route("/api/tags/{id}/{action}", post(tag_one))
         .route("/api/drafts/{id}/text", get(draft_text))
         .route("/api/drafts/{id}/screenshots", get(draft_screenshots))
         .fallback(|| async { (StatusCode::NOT_FOUND, message("Not found", "There is no such page.", None)) })
@@ -350,6 +354,47 @@ async fn save_prompt(State(app): State<Arc<App>>, Extension(user): Extension<Use
     let saved = app.laravel.post(user.uid, "/api/writer-page/prompts", json!({"key": p.key, "text": p.text, "version": p.version})).await?;
     tracing::info!(prompt = p.key, version = %saved["version"], user = user.uid, "prompt saved");
     Ok(Json(saved))
+}
+
+async fn add_site(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(body): Json<Value>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.post(user.uid, "/api/writer-page/sites", json!({"site": body["site"]})).await?))
+}
+
+/// The Tag footer text tab: every change is Laravel's (bsfg
+/// spec/tag-text-writer.md), which hands the writing back to this program's
+/// queue (`write_tag`). Only these actions pass; Laravel checks the rest.
+const TAG_ACTIONS: [&str; 7] = ["rows", "import", "run", "rerun", "done", "delete", "export"];
+const TAG_ROW_ACTIONS: [&str; 2] = ["regenerate", "edit"];
+
+async fn tags(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(action): Path<String>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
+    if !TAG_ACTIONS.contains(&action.as_str()) {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    // An object only (axum answers 422 to anything else): the signature's nonce goes into it.
+    let res = app.laravel.post(user.uid, &format!("/api/writer-page/tags/{action}"), Value::Object(body)).await?;
+    if action != "rows" && action != "export" {
+        tracing::info!(action, user = user.uid, answer = %short(&res), "tags");
+    }
+    Ok(Json(res).into_response())
+}
+
+async fn tag_one(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path((id, action)): Path<(u32, String)>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
+    if !TAG_ROW_ACTIONS.contains(&action.as_str()) {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let res = app.laravel.post(user.uid, &format!("/api/writer-page/tags/{id}/{action}"), Value::Object(body)).await?;
+    if action == "regenerate" {
+        tracing::info!(tag_text = id, user = user.uid, "tag regenerate asked");
+    }
+    Ok(Json(res).into_response())
+}
+
+/// Counts for the log, never the texts.
+fn short(v: &Value) -> String {
+    match v {
+        Value::Object(m) => m.iter().filter(|(_, v)| v.is_number()).map(|(k, v)| format!("{k}={v}")).chain(m.get("done").and_then(Value::as_array).map(|a| format!("done={}", a.len()))).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
 }
 
 async fn stop(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {

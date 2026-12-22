@@ -125,3 +125,18 @@ async fn listens_on_localhost_only() {
     let e = writer_runner::web::serve(page(SECRET).unwrap(), "0.0.0.0:0").await.unwrap_err();
     assert!(e.to_string().contains("not a localhost address"), "{e}");
 }
+
+#[tokio::test]
+async fn the_tag_tab_takes_only_its_own_actions_and_an_object() {
+    let user = writer_runner::web::auth::User { uid: 7, name: "A".into(), exp: 0 };
+    let cookie = format!("{}={}", writer_runner::web::auth::COOKIE, writer_runner::web::auth::session(SECRET, &user, chrono::Utc::now().timestamp()));
+    let post = async |uri: &str, body: &str| {
+        let req = Request::post(uri).header(header::COOKIE, &cookie).header("x-writer-page", "1").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+        app().oneshot(req).await.unwrap().status()
+    };
+    // A body that is not an object used to panic the handler (the nonce is added to it).
+    assert_eq!(post("/api/tags/rows", "[]").await, StatusCode::UNPROCESSABLE_ENTITY);
+    // Only the tab's own actions are passed on to Laravel.
+    assert_eq!(post("/api/tags/publish", "{}").await, StatusCode::NOT_FOUND);
+    assert_eq!(post("/api/tags/3/approve", "{}").await, StatusCode::NOT_FOUND);
+}
