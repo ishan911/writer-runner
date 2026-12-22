@@ -7,7 +7,6 @@ body { margin: 0; font: 14px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Sego
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 h1 { font-size: 20px; margin: 0 0 4px; }
 .sub { color: #6b7280; margin: 0 0 16px; }
-.hright { display: flex; align-items: flex-start; gap: 14px; }
 .who { display: flex; flex-direction: column; align-items: flex-end; font-size: 13px; }
 .who span { color: #6b7280; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
@@ -39,6 +38,14 @@ tr.row.running { background: #fffbeb; }
 .cover { width: 40px; height: 40px; border-radius: 8px; flex: none; object-fit: cover; display: grid; place-items: center; background: #4f46e5; color: #fff; font-weight: 700; font-size: 13px; }
 .gname { font-weight: 600; max-width: 165px; overflow: hidden; text-overflow: ellipsis; }
 .prog { display: flex; align-items: center; }
+/* The bar under the steps, as in Danny's mockup: amber while written, green at 100%. */
+.pcol { display: inline-flex; flex-direction: column; gap: 5px; }
+.pline { display: flex; align-items: center; gap: 3px; }
+.pb { flex: 1; height: 5px; background: #e4e4e7; border-radius: 999px; overflow: hidden; min-width: 26px; }
+.pb i { display: block; height: 100%; background: #d97706; border-radius: 999px; transition: width .2s linear; }
+.pb.full i { background: #15803d; }
+.pn { font-size: 11px; font-weight: 700; color: #52525b; font-variant-numeric: tabular-nums; width: 30px; text-align: right; line-height: 1; }
+.pn.full { color: #166534; }
 .dot { width: 17px; height: 17px; border-radius: 50%; background: #d4d4d8; display: grid; place-items: center; color: #fff; font-size: 11px; }
 .dot + .dot { margin-left: 6px; position: relative; }
 .dot + .dot::before { content: ""; position: absolute; left: -6px; width: 6px; height: 2px; background: inherit; }
@@ -89,7 +96,7 @@ dialog .foot { display: flex; gap: 8px; margin-top: 20px; }
 .toast { position: fixed; top: 16px; right: 16px; background: #18181b; color: #fff; padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 9; }
 .toast.show { opacity: 1; }
 @media (max-width: 700px) { .wrap { padding: 14px 10px 60px; } }
-@media (prefers-reduced-motion: reduce) { .dot.s i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .dot.s i { animation: none; } .pb i { transition: none; } }
 
 /* Generate */
 .tip { color: #6b7280; margin: 0 0 14px; }
@@ -262,3 +269,44 @@ tr.tdetail .err { color: #b91c1c; margin: 8px 0 0; }
 .btn.armed { background: #b91c1c; border-color: #b91c1c; color: #fff; }
 .btn:disabled { opacity: .5; cursor: default; }
 .note { margin: 10px 2px; }
+
+/* Admin pages bar: Content writer, Game approval and back (Danny, 2026-12-22). */
+.topnav { display: flex; gap: 6px; flex-wrap: wrap; margin: -8px 0 18px; padding: 6px; background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; }
+.topnav a { padding: 7px 14px; border-radius: 7px; font-weight: 600; font-size: 14px; color: #3f3f46; text-decoration: none; }
+.topnav a:hover { background: #f4f4f5; }
+.topnav a.here { background: #18181b; color: #fff; }
+.topnav a[href$="/game-approval"] { background: #2563eb; color: #fff; }
+.topnav a[href$="/game-approval"]:hover { background: #1d4ed8; }
+
+/* Phrasly settings: Phrasly's own picker and Text settings, as on its site. */
+.phr { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; margin-bottom: 8px; }
+.phr summary { padding: 11px 14px; cursor: pointer; }
+.phr .ph { display: flex; gap: 8px; align-items: center; padding: 0 0 10px; }
+.phr .ph p { flex: 1; margin: 0; }
+.phr .phbody { padding: 0 14px 4px; }
+.phr .phbody > p.dim { margin: 0 0 12px; }
+.phr h4 { margin: 0 0 8px; font-size: 14px; }
+.ps-levels { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; max-width: 520px; }
+.ps-level { display: flex; flex-direction: column; gap: 8px; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; }
+.ps-bar { height: 8px; border-radius: 4px; background: #e4e4e7; }
+.ps-bar.on { background: #2563eb; }
+.ps-bar.next { background: #bfdbfe; }
+.ps-name { font-size: 13px; font-weight: 600; color: #52525b; }
+.ps-level.chosen .ps-name { color: #2563eb; }
+.ps-level:focus-visible, .switch:focus-visible, .seg2 button:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.ps-help { margin: 12px 0 16px; max-width: 520px; padding: 10px 14px; border-radius: 8px; background: #f4f4f5; font-size: 14px; }
+.phtext { max-width: 640px; border: 1px solid #e4e4e7; border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+.phhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.phhead p { margin: 2px 0 8px; }
+.phrow { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid #f4f4f5; }
+.phrow p { margin: 2px 0 0; font-size: 13px; }
+.new { font-size: 11px; font-weight: 700; color: #2563eb; background: #dbeafe; border-radius: 999px; padding: 1px 7px; }
+.seg2 { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid #e4e4e7; border-radius: 999px; flex: none; }
+.seg2 button { border: 0; background: none; padding: 5px 14px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600; color: #3f3f46; cursor: pointer; }
+.seg2 button.on { background: #2563eb; color: #fff; }
+.switch { flex: none; width: 42px; height: 24px; border-radius: 999px; border: 0; background: #d4d4d8; position: relative; cursor: pointer; transition: background .15s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .15s; }
+.switch[aria-checked="true"] { background: #2563eb; }
+.switch[aria-checked="true"]::after { left: 21px; }
+.linkbtn { border: 0; background: none; color: #71717a; font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
+.linkbtn:hover { color: #18181b; text-decoration: underline; }

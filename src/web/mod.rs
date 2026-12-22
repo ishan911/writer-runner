@@ -87,6 +87,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
         .route("/tags.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("tags.js")) }))
+        .route("/phrasly.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("phrasly.js")) }))
         .route("/api/rows", get(list))
         .route("/api/live", get(live))
         .route("/api/start", get(start))
@@ -100,6 +101,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/drafts/deeper", post(deeper))
         .route("/api/drafts/{id}/tag", post(tag))
         .route("/api/prompts", get(prompts).post(save_prompt))
+        .route("/api/phrasly", get(phrasly).post(save_phrasly))
         .route("/api/sites", post(add_site))
         .route("/api/tags/{action}", post(tags))
         .route("/api/tags/{id}/{action}", post(tag_one))
@@ -353,6 +355,20 @@ struct Prompt {
 async fn save_prompt(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(p): Json<Prompt>) -> Result<Json<Value>, Failed> {
     let saved = app.laravel.post(user.uid, "/api/writer-page/prompts", json!({"key": p.key, "text": p.text, "version": p.version})).await?;
     tracing::info!(prompt = p.key, version = %saved["version"], user = user.uid, "prompt saved");
+    Ok(Json(saved))
+}
+
+/// Phrasly's settings, read and saved by Laravel (its rules and wording), so
+/// this panel and Writer settings in the admin always show the same values.
+async fn phrasly(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/phrasly").await?))
+}
+
+async fn save_phrasly(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>, Failed> {
+    let keep = ["mode", "sentence_length", "cleaner_grammar", "proofread"];
+    let body: Map<String, Value> = body.into_iter().filter(|(k, _)| keep.contains(&k.as_str())).collect();
+    let saved = app.laravel.post(user.uid, "/api/writer-page/phrasly", Value::Object(body)).await?;
+    tracing::info!(settings = %saved["settings"], user = user.uid, "phrasly settings saved");
     Ok(Json(saved))
 }
 

@@ -100,15 +100,30 @@ function visible() {
 
 const STEPS = ["Research", "Writing", "Humanising", "AI score check"];
 
+/**
+ * The bar under the steps (Danny's mockup): how far the game is, amber while it
+ * is written, green and 100% once it has a text. Running: the same live
+ * estimate as the status label, ticking with it. Stopped part-way: the steps
+ * it got through. Waiting for a slot: 0.
+ */
+function done(r) {
+  if (r.status === "running") return percent(r);
+  if (r.status === "ready" || r.status === "sent" || (r.status === "attention" && r.ai !== null)) return 100;
+  if (r.status === "queued") return 0;
+  return Math.round((100 * Math.min(r.stage + (r.status === "waiting" ? 1 : 0), STEPS.length)) / STEPS.length);
+}
+
 function progress(r) {
-  return `<div class="prog">` + STEPS.map((name, i) => {
+  const p = done(r), full = p >= 100;
+  return `<div class="pcol"><div class="prog">` + STEPS.map((name, i) => {
     const done = r.status === "ready" || r.status === "sent" || i < r.stage || (i === r.stage && r.status === "waiting");
     if (done) return `<span class="dot d" title="${name}: done">&#10003;</span>`;
     if (i === r.stage && r.status === "running") return `<span class="dot s" title="${name}: running"><i></i></span>`;
     // A finished text that needs a look has been through every step.
     if (i === r.stage && r.status === "attention") return r.ai !== null ? `<span class="dot d" title="${name}: done">&#10003;</span>` : `<span class="dot x" title="${name}: stopped here">!</span>`;
     return `<span class="dot" title="${name}"></span>`;
-  }).join("") + `</div>`;
+  }).join("") + `</div><div class="pline" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}">` +
+    `<div class="pb${full ? " full" : ""}"><i data-bar="${r.id}" style="width:${p}%"></i></div><span class="pn${full ? " full" : ""}" data-pn="${r.id}">${p}%</span></div></div>`;
 }
 
 function score(r) {
@@ -185,7 +200,8 @@ function chips(r) {
 const drawn = new Map();
 
 function nodes(r) {
-  const html = row(r).replace(/(data-pct="\d+">)\d+/, "$1"); // the ticking number is not a change
+  // The ticking number and bar are not a change.
+  const html = row(r).replace(/(data-pct="\d+">)\d+/, "$1").replace(/(data-bar="\d+" style="width:)\d+/, "$1").replace(/(data-pn="\d+">)\d+/, "$1").replace(/aria-valuenow="\d+"/, "");
   const old = drawn.get(r.id);
   if (old && old.html === html) return old.els;
   const t = document.createElement("template");
@@ -498,6 +514,15 @@ setInterval(() => {
   for (const el of tb.querySelectorAll("[data-pct]")) {
     const r = rows.find((x) => x.id === +el.dataset.pct);
     if (r && r.status === "running") el.textContent = percent(r) + "%";
+  }
+  for (const el of tb.querySelectorAll("[data-bar]")) {
+    const r = rows.find((x) => x.id === +el.dataset.bar);
+    if (!r || r.status !== "running") continue;
+    const p = percent(r);
+    el.style.width = p + "%";
+    const n = tb.querySelector(`[data-pn="${r.id}"]`);
+    if (n) n.textContent = p + "%";
+    el.closest(".pline")?.setAttribute("aria-valuenow", p);
   }
 }, 1000);
 

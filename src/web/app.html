@@ -8,9 +8,17 @@
 </head>
 <body data-admin="{{admin}}" data-login="{{login}}">
 <div class="wrap">
+  <!-- Back and forth between the writer and the admin (Danny, 2026-12-22): a bar
+       of its own, not a small button by the site name, which he did not see. -->
+  <nav class="topnav" aria-label="Admin pages">
+    <a class="here" href="/" aria-current="page">Content writer</a>
+    <a href="{{admin}}/game-approval">Game approval &rarr;</a>
+    <a href="{{admin}}/description-writer-settings">Writer settings</a>
+    <a href="{{admin}}">Admin</a>
+  </nav>
   <header>
     <div><h1>Content writer</h1><p class="sub" id="sub">Loading…</p></div>
-    <div class="hright"><a class="btn sm" href="{{admin}}/game-approval" title="Games sent with Approve wait there">Game approval</a><div class="who"><b>{{site}}</b><span>{{user}}</span></div></div>
+    <div class="who"><b>{{site}}</b><span>{{user}}</span></div>
   </header>
 
   <div class="siterow">
@@ -20,6 +28,25 @@
     <span class="dim" id="siteNote" role="status"></span>
   </div>
   <div class="seg" role="tablist" aria-label="What to write"><button role="tab" id="segGame" aria-selected="true" class="on">Game descriptions</button><button role="tab" id="segTag" aria-selected="false">Tag footer text</button></div>
+
+  <!-- Phrasly's settings, as on its own site; saved to Writer settings (one set
+       for game texts and tag footer texts alike). -->
+  <details class="phr" id="phr">
+    <summary><b>Phrasly settings</b> <span class="dim" id="phrNow"></span></summary>
+    <div class="phbody">
+      <p class="dim">Sent with every Phrasly request, game texts and tag footer texts. Phrasly Ultra only: a key without Ultra ignores them.</p>
+      <h4>Rewrite strength</h4>
+      <div class="ps-levels" id="phrLevels" role="radiogroup" aria-label="Rewrite strength"></div>
+      <div class="ps-help" id="phrHelp" aria-live="polite"></div>
+      <div class="phtext">
+        <div class="phhead"><div><h4>Text settings</h4><p class="dim">Optional nudges for the writing.</p></div><button type="button" class="linkbtn" id="phrReset">Reset to default</button></div>
+        <div class="phrow"><div><b>Sentence length</b><p class="dim" data-help="sentence_length"></p></div><div class="seg2" id="phrLen" role="radiogroup" aria-label="Sentence length"></div></div>
+        <div class="phrow"><div><b>Cleaner grammar</b><p class="dim" data-help="cleaner_grammar"></p></div><button type="button" class="switch" id="phrGrammar" role="switch" aria-label="Cleaner grammar"></button></div>
+        <div class="phrow"><div><b>Proofread</b> <span class="new">New</span><p class="dim" data-help="proofread"></p></div><button type="button" class="switch" id="phrProof" role="switch" aria-label="Proofread"></button></div>
+      </div>
+      <div class="ph"><p class="dim" id="phrMsg"></p><button type="button" class="btn go" id="phrSave" disabled>Save Phrasly settings</button></div>
+    </div>
+  </details>
 
   <div id="viewGame">
     <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
@@ -130,5 +157,6 @@
 <div class="toast" id="toast" role="status"></div>
 <script src="/app.js?v={{version}}"></script>
 <script src="/tags.js?v={{version}}"></script>
+<script src="/phrasly.js?v={{version}}"></script>
 </body>
 </html>
