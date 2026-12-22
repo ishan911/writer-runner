@@ -729,10 +729,11 @@ async fn tag_chips(ctx: &Ctx, research: &Value, check: &Value, writer: &[(i64, S
 
 async fn humanize(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &StageUsage, fresh: bool) -> Result<Outcome, StageError> {
     let input = draft.text_step1.clone().unwrap_or_default();
-    let mode = phrasly::mode(&s.string("phrasly_mode"));
-    live.log(format!("Phrasly (strength: {mode})…"));
+    let opts = phrasly::Opts::from(s);
+    live.log(format!("Phrasly ({})…", opts.describe()));
     let driver = ctx.cfg.str("description_writer.humanizer.driver").unwrap_or("phrasly").to_string();
-    let kind = format!("humanize:{driver}:{mode}");
+    // Every Phrasly setting is in the key, as HumanizeDraft's.
+    let kind = format!("humanize:{driver}:{}", opts.cache_tag());
 
     let cached = if fresh { None } else { ctx.redis.result_get(&kind, &input).await.and_then(|v| v.as_str().map(str::to_string)) };
     let txt = match cached {
@@ -745,7 +746,7 @@ async fn humanize(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &S
                 "fake" => fake_humanize(&input),
                 "phrasly" => {
                     let _p = ctx.caps.phrasly.acquire().await.map_err(|e| service(&e.to_string()))?;
-                    ctx.phrasly.humanize(&input, mode, usage).await?
+                    ctx.phrasly.humanize(&input, &opts, usage).await?
                 }
                 other => return Err(service(&format!("Humanizer driver {other} is not supported by the writer runner."))),
             };

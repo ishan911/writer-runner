@@ -97,8 +97,9 @@ async fn steps(ctx: &Ctx, id: i64, token: &str, from: &str, fresh: bool) -> Resu
             return Ok(false);
         }
         let input = row.text_draft.clone().unwrap_or_default();
-        let mode = phrasly::mode(&s.string("phrasly_mode"));
-        let humanized = humanize(ctx, &input, mode, fresh, &usage).await?;
+        let opts = phrasly::Opts::from(&s);
+        let mode = opts.mode;
+        let humanized = humanize(ctx, &input, &opts, fresh, &usage).await?;
         let (ai, _, _) = detect(ctx, &humanized, &usage).await?;
         if !write(
             &ctx.db,
@@ -225,9 +226,9 @@ pub fn brief(row: &TagRow) -> String {
 /// Phrasly behind its cap, through the games' cache key: one text is never
 /// paid for twice, whichever page asked. `fresh` (Regenerate Phrasly text)
 /// skips the cache: a new answer is the point.
-async fn humanize(ctx: &Ctx, input: &str, mode: &str, fresh: bool, usage: &StageUsage) -> Result<String, CallError> {
+async fn humanize(ctx: &Ctx, input: &str, opts: &phrasly::Opts, fresh: bool, usage: &StageUsage) -> Result<String, CallError> {
     let driver = ctx.cfg.str("description_writer.humanizer.driver").unwrap_or("phrasly").to_string();
-    let kind = format!("humanize:{driver}:{mode}");
+    let kind = format!("humanize:{driver}:{}", opts.cache_tag());
     if !fresh && let Some(t) = ctx.redis.result_get(&kind, input).await.and_then(|v| v.as_str().map(str::to_string)) {
         return Ok(t);
     }
@@ -235,7 +236,7 @@ async fn humanize(ctx: &Ctx, input: &str, mode: &str, fresh: bool, usage: &Stage
         "fake" => fake_humanize(input),
         "phrasly" => {
             let _p = ctx.caps.phrasly.acquire().await.map_err(|e| CallError::Service(e.to_string()))?;
-            ctx.phrasly.humanize(input, mode, usage).await?
+            ctx.phrasly.humanize(input, opts, usage).await?
         }
         other => return Err(CallError::Service(format!("Humanizer driver {other} is not supported by the writer runner."))),
     };

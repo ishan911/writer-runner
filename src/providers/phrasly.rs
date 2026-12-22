@@ -24,6 +24,47 @@ pub fn mode(setting: &str) -> &'static str {
     MODES.iter().find(|x| **x == m).copied().unwrap_or("balanced")
 }
 
+/// Everything sent besides the text: `PhraslyHumanizer::options`. Phrasly's
+/// own settings (Danny, bsfg Basecamp 2026-12-22), Phrasly Ultra only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opts {
+    pub mode: &'static str,
+    /// longer or shorter.
+    pub sentence_length: &'static str,
+    pub cleaner_grammar: bool,
+    pub proofread: bool,
+}
+
+impl Opts {
+    pub fn from(s: &crate::writer::settings::Settings) -> Self {
+        let l = s.string("phrasly_sentence_length").trim().to_lowercase();
+        Self {
+            mode: mode(&s.string("phrasly_mode")),
+            sentence_length: if l == "longer" { "longer" } else { "shorter" },
+            cleaner_grammar: s.bool("phrasly_cleaner_grammar"),
+            proofread: s.bool("phrasly_proofread"),
+        }
+    }
+
+    /// `PhraslyHumanizer::cacheTag`, like "balanced:shorter:11": the result
+    /// cache is shared with Laravel, so the key must be the same string.
+    pub fn cache_tag(&self) -> String {
+        format!("{}:{}:{}{}", self.mode, self.sentence_length, self.cleaner_grammar as u8, self.proofread as u8)
+    }
+
+    /// `PhraslyHumanizer::describe`, for the run log.
+    pub fn describe(&self) -> String {
+        let mut parts = vec![self.mode.to_string(), format!("{} sentences", self.sentence_length)];
+        if self.cleaner_grammar {
+            parts.push("cleaner grammar".into());
+        }
+        if self.proofread {
+            parts.push("proofread".into());
+        }
+        parts.join(", ")
+    }
+}
+
 impl Phrasly {
     pub fn new(http: Client, cfg: &Config) -> Self {
         Self {
@@ -35,11 +76,11 @@ impl Phrasly {
         }
     }
 
-    pub async fn humanize(&self, text: &str, mode: &str, usage: &StageUsage) -> CallResult<String> {
+    pub async fn humanize(&self, text: &str, o: &Opts, usage: &StageUsage) -> CallResult<String> {
         if self.key.is_empty() {
             return Err(CallError::Service("Phrasly is not configured (PHRASLY_API_KEY).".into()));
         }
-        let body = json!({"text": text, "mode": mode});
+        let body = json!({"text": text, "mode": o.mode, "sentence_length": o.sentence_length, "cleaner_grammar": o.cleaner_grammar, "proofread": o.proofread});
         let res = send_with_retry("Phrasly", 4, self.retry_base, usage, || {
             self.http.post(&self.url).header("x-api-key", &self.key).timeout(self.timeout).json(&body)
         })

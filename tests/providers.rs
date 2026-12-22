@@ -5,11 +5,12 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use writer_runner::config::Config;
 use writer_runner::providers::openai::{ChatOptions, OpenAi};
-use writer_runner::providers::phrasly::Phrasly;
+use writer_runner::providers::phrasly::{Opts, Phrasly};
+use writer_runner::writer::settings::Settings;
 use writer_runner::providers::{CallError, StageUsage};
 
 fn cfg(base: &str) -> Config {
@@ -195,8 +196,10 @@ async fn research_logs_each_search_once_and_takes_the_outermost_object() {
 #[tokio::test]
 async fn phrasly_reads_text_and_reports_its_own_error() {
     let server = MockServer::start().await;
+    // Phrasly's Text settings go with the mode (bsfg Basecamp 2026-12-22).
     Mock::given(method("POST"))
         .and(path("/humanize"))
+        .and(body_json(json!({"text": "text", "mode": "balanced", "sentence_length": "shorter", "cleaner_grammar": true, "proofread": false})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": "  Humanized.  "})))
         .up_to_n_times(1)
         .mount(&server)
@@ -210,8 +213,26 @@ async fn phrasly_reads_text_and_reports_its_own_error() {
     let mut p = Phrasly::new(reqwest::Client::new(), &cfg(&server.uri()));
     p.retry_base = Duration::from_millis(5);
     let usage = StageUsage::default();
-    assert_eq!(p.humanize("text", "balanced", &usage).await.unwrap(), "Humanized.");
-    assert_eq!(p.humanize("text", "balanced", &usage).await.unwrap_err().to_string(), "Phrasly error 422: too short");
+    let o = Opts { mode: "balanced", sentence_length: "shorter", cleaner_grammar: true, proofread: false };
+    assert_eq!(p.humanize("text", &o, &usage).await.unwrap(), "Humanized.");
+    assert_eq!(p.humanize("text", &o, &usage).await.unwrap_err().to_string(), "Phrasly error 422: too short");
+}
+
+#[test]
+fn phrasly_settings_come_from_settings_and_key_the_cache_as_laravel_does() {
+    let cfg = Config {
+        raw: json!({"description_writer": {"defaults": {"phrasly_mode": "balanced", "phrasly_sentence_length": "shorter", "phrasly_cleaner_grammar": true, "phrasly_proofread": true}}}),
+        path: "test".into(),
+    };
+    let s = Settings::new(&cfg, serde_json::Map::new());
+    let o = Opts::from(&s);
+    // PhraslyHumanizer::cacheTag() with Danny's defaults; the cache is shared.
+    assert_eq!((o.cache_tag().as_str(), o.describe().as_str()), ("balanced:shorter:11", "balanced, shorter sentences, cleaner grammar, proofread"));
+
+    let stored = json!({"phrasly_mode": "MAX", "phrasly_sentence_length": "medium", "phrasly_cleaner_grammar": false, "phrasly_proofread": false});
+    let o = Opts::from(&Settings::new(&cfg, stored.as_object().unwrap().clone()));
+    // An unknown length is shorter, as in PHP.
+    assert_eq!((o.cache_tag().as_str(), o.describe().as_str()), ("max:shorter:00", "max, shorter sentences"));
 }
 
 #[tokio::test]
