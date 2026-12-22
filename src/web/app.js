@@ -470,15 +470,20 @@ function searched(was, r) {
   toast(`${r.game}: ` + (r.deeper === "failed" ? "the tag search failed" : r.fresh.length ? `${plural(r.fresh.length, "new tag", "new tags")} suggested` : "no more tags found"));
 }
 
-/** How far one game is, from how long each step usually takes. */
+/**
+ * How far one game is: each step is an equal share of the bar (Danny,
+ * 2026-12-22). Weighting by usual time made research most of it, and as
+ * research is often reused or quick, the bar crawled, then jumped from ~20%
+ * to ~85%. The usual time of the running step only paces it inside its share.
+ */
 function percent(r) {
   const usual = batch ? batch.typical : [75000, 10000, 5000, 12000];
-  const all = usual.reduce((a, b) => a + b, 0);
+  const share = 100 / STEPS.length;
   let s = since.get(r.id);
   if (!s || s[0] !== r.stage) since.set(r.id, (s = [r.stage, Date.now()]));
-  const before = usual.slice(0, r.stage).reduce((a, b) => a + b, 0);
   // Never full before the step is: a slow one waits at 95% of its share.
-  return Math.floor((100 * (before + Math.min(Date.now() - s[1], usual[r.stage] * 0.95))) / all);
+  const inStep = Math.min((Date.now() - s[1]) / Math.max(usual[r.stage] || 1, 1), 0.95);
+  return Math.floor(share * (r.stage + inStep));
 }
 
 const duration = (ms) => (ms < 60000 ? "less than a minute" : `about ${Math.round(ms / 60000)} min`);
