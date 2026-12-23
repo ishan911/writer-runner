@@ -256,6 +256,10 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
         }
     }
 
+    // The page batch a row is listed under: the last Generate one it was in. A
+    // batch Regenerate opened is left out, or a regenerated game would leave
+    // the list it was in (Danny, 2026-12-23: "removing all the others").
+    const LISTED: &str = crate::web::batch::LISTED;
     let sql = format!(
         "SELECT d.id, d.game_id, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
                 d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.tag_research, d.banned_hits,
@@ -267,7 +271,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
          LEFT JOIN (SELECT i.draft_id, MAX(i.stage) AS stage FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
                     WHERE i.status = 'queued' AND r.status IN ('running', 'paused') GROUP BY i.draft_id) w ON w.draft_id = d.id
          LEFT JOIN (SELECT i.draft_id, MAX(i.run_id) AS run FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
-                    WHERE r.source = 'page' GROUP BY i.draft_id) b ON b.draft_id = d.id
+                    WHERE r.source = 'page' AND {LISTED} GROUP BY i.draft_id) b ON b.draft_id = d.id
          WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];

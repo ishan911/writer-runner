@@ -81,8 +81,12 @@ const KEYS = {
 // is written; with every text since the start on one list, that list only grew
 // (owner, 2026-12-22). Earlier texts stay a click away, nothing is hidden for good.
 // Before any batch was started here there is no split.
-const inBatch = (r) => !!batch && r.run === batch.id;
-const scoped = () => (batch ? rows.filter((r) => inBatch(r) === (scope === "batch")) : rows);
+// The list is the last batch Generate opened (batch.view), not the one the bar
+// follows: a batch Regenerate opened holds only the regenerated games, and as
+// the list it hid all the others (Danny, 2026-12-23).
+const split = () => !!batch && batch.view != null;
+const inBatch = (r) => split() && r.run === batch.view;
+const scoped = () => (split() ? rows.filter((r) => inBatch(r) === (scope === "batch")) : rows);
 
 function visible() {
   const list = scoped().filter(FILTERS[filter]);
@@ -222,8 +226,8 @@ function render() {
     t.classList.toggle("on", t.dataset.f === filter);
     t.querySelector("b").textContent = scoped().filter(FILTERS[t.dataset.f]).length;
   }
-  const mine = batch ? rows.filter(inBatch).length : 0;
-  $("scope").hidden = !batch;
+  const mine = split() ? rows.filter(inBatch).length : 0;
+  $("scope").hidden = !split();
   for (const b of $("scope").querySelectorAll("button")) {
     b.classList.toggle("on", b.dataset.s === scope);
     b.querySelector("b").textContent = b.dataset.s === "batch" ? mine : rows.length - mine;
@@ -491,8 +495,9 @@ const duration = (ms) => (ms < 60000 ? "less than a minute" : `about ${Math.roun
 function progressBar(b) {
   const was = batch;
   batch = b;
-  // A new batch: its games become the list.
-  if ((was && was.id) !== (b && b.id)) {
+  // A new Generate batch: its games become the list. A regeneration's leaves
+  // the list as it is.
+  if ((was && was.view) !== (b && b.view)) {
     scope = "batch";
     shown = PAGE;
     render();

@@ -38,7 +38,7 @@ async fn site(name: &str, laravel: &str) -> Option<(axum::Router, Pool)> {
             ai_after TINYINT UNSIGNED NULL, ai_stale TINYINT(1) NOT NULL DEFAULT 0, ai_classes_after LONGTEXT NULL, rating_3 TINYINT UNSIGNED NULL,
             meta_title VARCHAR(255) NULL, meta_description TEXT NULL, meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, tag_research LONGTEXT NULL, banned_hits LONGTEXT NULL,
             finished_at TIMESTAMP NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)",
-        "CREATE TABLE writer_runs (id BIGINT UNSIGNED PRIMARY KEY, source VARCHAR(20) NOT NULL, status VARCHAR(16) NOT NULL, total INT UNSIGNED NOT NULL DEFAULT 0)",
+        "CREATE TABLE writer_runs (id BIGINT UNSIGNED PRIMARY KEY, source VARCHAR(20) NOT NULL, kind VARCHAR(12) NULL, status VARCHAR(16) NOT NULL, total INT UNSIGNED NOT NULL DEFAULT 0)",
         "CREATE TABLE writer_run_items (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, run_id BIGINT UNSIGNED NOT NULL, draft_id BIGINT UNSIGNED NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued',
             stage TINYINT UNSIGNED NULL, ms_stage0 INT UNSIGNED NULL, ms_stage1 INT UNSIGNED NULL, ms_stage2 INT UNSIGNED NULL, ms_stage3 INT UNSIGNED NULL, updated_at TIMESTAMP NULL)",
         "CREATE TABLE description_writer_settings (`key` VARCHAR(255) PRIMARY KEY, `value` LONGTEXT NULL)",
@@ -187,4 +187,29 @@ async fn review_clicks_go_to_laravel_as_the_admin() {
     assert_eq!(row(4)["suggested"], json!([{"id": 3, "name": "Maybe", "on_game": false}]));
     assert_eq!((&row(4)["deeper"], &row(4)["fresh"], &row(1)["deeper"], &row(3)["deeper"]), (&json!("done"), &json!([3]), &json!("failed"), &json!("")));
     assert_eq!((&row(3)["status"], &row(3)["can_undo"]), (&json!("sent"), &json!(true)));
+}
+
+#[tokio::test]
+async fn a_regeneration_keeps_the_list_it_was_in() {
+    // Danny, 2026-12-23: Regenerate with nothing being written opened a batch of
+    // one, and the page listed it as "Latest batch", hiding all the others.
+    let Some((app, db)) = site("wr_live_regen", "http://127.0.0.1:1").await else { return };
+    for sql in [
+        "UPDATE writer_runs SET kind = 'generate', status = 'done' WHERE id = 7",
+        "INSERT INTO writer_runs (id, source, kind, status, total) VALUES (9, 'page', 'regenerate', 'running', 1)",
+        "INSERT INTO writer_run_items (run_id, draft_id, status, stage) VALUES (9, 1, 'queued', 1), (9, 3, 'queued', 1)",
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
+    let res = app.oneshot(Request::get("/api/live").header("cookie", cookie()).body(Body::empty()).unwrap()).await.unwrap();
+    let mut events = res.into_body().into_data_stream();
+    let bytes = tokio::time::timeout(Duration::from_secs(12), events.next()).await.expect("an event").unwrap().unwrap();
+    let first: Value = serde_json::from_str(std::str::from_utf8(&bytes).unwrap().trim().strip_prefix("data: ").unwrap()).unwrap();
+
+    // The bar follows the regeneration; the list stays the Generate batch.
+    assert_eq!((&first["batch"]["id"], &first["batch"]["view"]), (&json!(9), &json!(7)));
+    let mut runs: Vec<_> = first["rows"].as_array().unwrap().iter().map(|r| (r["game"].as_str().unwrap().to_string(), r["run"].as_i64())).collect();
+    runs.sort();
+    // One stays in batch 7 though it is regenerated; Three was only regenerated.
+    assert_eq!(runs, [("Four".into(), None), ("One".into(), Some(7)), ("Three".into(), None), ("Two".into(), Some(7))]);
 }

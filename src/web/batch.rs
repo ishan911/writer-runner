@@ -71,7 +71,13 @@ pub struct Batch {
     pub left_ms: i64,
     /// Usual time of each stage, for the percentage on a row.
     pub typical: [i64; 4],
+    /// The batch the page lists as "Latest batch": the last one Generate
+    /// opened. This one (the bar) may be a regeneration's, which is not a list.
+    pub view: Option<i64>,
 }
+
+/// writer_runs opened by Generate, and older ones (no kind): the page's lists.
+pub const LISTED: &str = "(r.kind IS NULL OR r.kind <> 'regenerate')";
 
 /// Used until a site has written something: research 75 s, the rest seconds
 /// (measured 2026-12-19, bsfg spec/writer-runner.md).
@@ -137,6 +143,11 @@ pub async fn current(db: &Pool, cfg: &Config) -> Result<Option<Batch>> {
         }
     }
     let cap = |k: &str, d: i64| cfg.int(&format!("description_writer.runner.caps.{k}"), d);
+    // Audited: LISTED is a constant.
+    let view = sqlx::query_scalar::<_, u64>(sqlx::AssertSqlSafe(format!("SELECT r.id FROM writer_runs r WHERE r.source = 'page' AND {LISTED} ORDER BY r.id DESC LIMIT 1")))
+        .fetch_optional(db)
+        .await?
+        .map(|id| id as i64);
     Ok(Some(Batch {
         id,
         status: r.try_get("status")?,
@@ -146,5 +157,6 @@ pub async fn current(db: &Pool, cfg: &Config) -> Result<Option<Batch>> {
         busy: open.len() as i64,
         left_ms: time_left(&open, typical, cap("stages", 20), cap("research", 8), cap("phrasly", 5)),
         typical,
+        view,
     }))
 }
