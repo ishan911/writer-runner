@@ -393,8 +393,8 @@ $("tList").addEventListener("click", async (e) => {
   }
   if (b.dataset.copy) {
     const text = (b.dataset.copy === "text_draft" || b.dataset.copy === "text_humanized" ? r[b.dataset.copy] : val(r, b.dataset.copy)) || "";
-    if (!text.trim()) return toast("Nothing to copy yet");
-    try { await navigator.clipboard.writeText(text.trim()); } catch { return toast("Copy did not work in this browser"); }
+    if (!text.trim()) return toast("Nothing to copy yet", "warn");
+    try { await navigator.clipboard.writeText(text.trim()); } catch { return toast("Copy did not work in this browser", "bad"); }
     b.textContent = "Copied";
     setTimeout(() => (b.textContent = "Copy"), 1300);
     return;
@@ -405,7 +405,7 @@ $("tList").addEventListener("click", async (e) => {
       tPut((await api(`/api/tags/${id}/regenerate`, { from: b.dataset.regen })).row);
       tPoll();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "bad");
       tReload();
     }
     return;
@@ -413,14 +413,14 @@ $("tList").addEventListener("click", async (e) => {
   if (b.hasAttribute("data-done")) {
     try {
       const d = await api("/api/tags/done", { ids: [id] });
-      if (!d.done.length) toast("Only a written tag can be marked as done.");
+      if (!d.done.length) toast("Only a written tag can be marked as done.", "warn");
       T.open.delete(id);
       await tReload();
       const row = document.querySelector(`tr.trow[data-id="${id}"]`);
       if (row) { row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1200); }
       batchCheck();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "bad");
     }
   }
 });
@@ -458,7 +458,7 @@ $("tList").addEventListener("focusout", async (e) => {
     T.edits.delete(k);
     tPut(d.row);
   } catch (err) {
-    toast(err.message);
+    toast(err.message, "bad");
   }
 });
 
@@ -538,7 +538,7 @@ $("tExport").addEventListener("click", async () => {
     b.textContent = `Exported ${tagWord(d.count)}`;
     setTimeout(() => (b.textContent = "Export all (CSV)"), 1800);
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
   b.disabled = false;
 });
@@ -552,7 +552,7 @@ $("tRun").addEventListener("click", async () => {
     toast(d.queued ? `Writing ${tagWord(d.queued)}.` + (d.skipped ? ` ${d.skipped} already written or running, so skipped: use Rerun selected on those.` : "") : "Nothing to run: the ticked tags are already written or running. Use Rerun selected to write them again.");
     await tReload();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
 });
 
@@ -593,12 +593,12 @@ $("tDelete").addEventListener("click", async () => {
     if (d.skipped) toast(`${d.skipped} running, so not deleted.`);
     await tReload();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
 });
 async function rerun(which) {
   const ids = [...T.sel];
-  if (!ids.length) return toast("Tick some tags first");
+  if (!ids.length) return toast("Tick some tags first", "warn");
   if (!armed[which]) return arm(which, `Click again to rerun ${tagWord(ids.length)}`);
   disarm();
   try {
@@ -607,7 +607,7 @@ async function rerun(which) {
     toast(d.queued ? `${tagWord(d.queued)} sent back to be written again` + (d.skipped ? `. ${d.skipped} skipped: running, or Phrasly already ran ${T.limits.phrasly_max} times on the draft.` : "") : "Nothing to rerun: the ticked tags are running.");
     await tReload();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
 }
 $("tRerun").addEventListener("click", () => rerun("rerun"));
@@ -625,7 +625,7 @@ $("tBulkDone").addEventListener("click", async () => {
     await tReload();
     batchCheck();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
 });
 

@@ -61,7 +61,7 @@
     } catch (e) {
       $("phrMsg").textContent = e.message;
       $("phrSave").disabled = false;
-      toast("Phrasly settings not saved: " + e.message);
+      toast("Phrasly settings not saved: " + e.message, "bad");
     }
   });
 

@@ -15,7 +15,7 @@ async function api(path, body) {
   // The header is what tells the server this page is asking (own_page, mod.rs).
   const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Writer-Page": "1" }, body: JSON.stringify(body) });
   if (res.status === 401) {
-    toast("You have been logged out. Opening the admin…");
+    toast("You have been logged out. Opening the admin…", "warn");
     setTimeout(() => (location.href = document.body.dataset.login), 1200);
     throw new Error("logged out");
   }
@@ -34,11 +34,15 @@ function get(kind, id) {
   return cache.get(key);
 }
 
-function toast(t) {
-  $("toast").textContent = t;
-  $("toast").classList.add("show");
+// As the admin's notices look (owner, 2026-12-25): a full-width bar across the
+// top, green for done, amber for "do this first", red for a failure. A failure
+// stays longer: it is the one people need to read.
+function toast(t, kind = "ok") {
+  const el = $("toast");
+  el.textContent = t;
+  el.className = `toast ${kind} show`;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => $("toast").classList.remove("show"), 2500);
+  toast.t = setTimeout(() => el.classList.remove("show"), kind === "bad" ? 6000 : 3000);
 }
 
 async function load() {
@@ -54,7 +58,7 @@ async function load() {
     return true;
   } catch (e) {
     if (!rows.length) tb.innerHTML = `<tr><td colspan="11" class="none">${esc(e.message)}</td></tr>`;
-    toast(e.message);
+    toast(e.message, "bad");
     return false;
   } finally {
     $("refresh").disabled = false;
@@ -603,7 +607,7 @@ $("genGo").addEventListener("click", async () => {
     scope = "batch";
     render();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
   sending = false;
   syncGenerate();
@@ -615,7 +619,7 @@ $("runstop").addEventListener("click", async () => {
     await api(`/api/runs/${batch.id}/stop`, {});
     toast("Stopping. Games already being worked on finish their step.");
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
   $("runstop").disabled = false;
 });
@@ -735,7 +739,7 @@ function syncSelected() {
 
 /** Sends the ids in parts, says how it went, and shows the rows as they are now. */
 async function send(what, list, body, said) {
-  if (working) return toast("Wait for the last action to finish.");
+  if (working) return toast("Wait for the last action to finish.", "warn");
   working = true;
   syncSelected();
   const done = [], refused = [];
@@ -747,7 +751,7 @@ async function send(what, list, body, said) {
       refused.push(...d.refused);
     }
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
   for (const id of done) selected.delete(id);
   working = false;
@@ -763,7 +767,7 @@ async function again() {
     cache = new Map();
     order();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, "bad");
   }
   render();
 }
@@ -819,7 +823,7 @@ const DO = {
     if (list.length > 1) lines.push(`Writes ${list.length} texts again and keeps their research. At most ${money(list.length)}.`);
     if (edited.length) lines.push(`Edited by hand, which will be lost: ${names(edited)}`);
     if (lines.length && !(await ask(`Regenerate ${plural(list.length, "text", "texts")}?`, lines, "Regenerate", "re"))) return;
-    if (working) return toast("Wait for the last action to finish.");
+    if (working) return toast("Wait for the last action to finish.", "warn");
     working = true;
     syncSelected();
     try {
@@ -827,7 +831,7 @@ const DO = {
       list.forEach((r) => selected.delete(r.id));
       toast(`Writing ${plural(list.length, "text", "texts")} again`);
     } catch (e) {
-      toast(e.message);
+      toast(e.message, "bad");
     }
     working = false;
     await again();
@@ -866,7 +870,7 @@ document.addEventListener("click", async (e) => {
   try {
     await api(`/api/drafts/${id}/tag`, { tag: +t.dataset.tag, accept: t.dataset.accept === "true" });
   } catch (err) {
-    toast(err.message);
+    toast(err.message, "bad");
   }
   await again();
   drawn.delete(id); // its buttons were switched off
@@ -941,13 +945,13 @@ for (const box of document.querySelectorAll(".prompt")) {
       ed.contentEditable = "true";
       bold.disabled = false;
     } catch (e) {
-      toast(e.message);
+      toast(e.message, "bad");
       box.open = false;
     }
   });
   const toBold = () => {
     const s = getSelection();
-    if (!s.rangeCount || s.isCollapsed || !ed.contains(s.anchorNode)) return toast("Select some words in the prompt first");
+    if (!s.rangeCount || s.isCollapsed || !ed.contains(s.anchorNode)) return toast("Select some words in the prompt first", "warn");
     // The box and the page would otherwise jump to the bottom.
     const top = ed.scrollTop, pageY = scrollY;
     document.execCommand("bold");
@@ -978,7 +982,7 @@ for (const box of document.querySelectorAll(".prompt")) {
       if (typed !== sent) { paint(typed); }
       toast(`Prompt saved (v${p.version})`);
     } catch (e) {
-      toast(e.message);
+      toast(e.message, "bad");
     }
     sync();
   });
