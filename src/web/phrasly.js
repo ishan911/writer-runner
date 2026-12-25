@@ -24,6 +24,7 @@
     $("phrNow").textContent = summary(saved);
     $("phrSave").disabled = same();
     $("phrMsg").textContent = same() ? "" : "Not saved yet.";
+    $("phrMsg").classList.remove("ok");
   }
 
   async function call(method, body) {
@@ -52,10 +53,15 @@
     $("phrMsg").textContent = "Saving…";
     try {
       take(await call("POST", now));
-      $("phrMsg").textContent = "Saved. The next Phrasly request uses these.";
+      // The grey line alone went unnoticed (2026-12-25): the same toast
+      // as "Prompt saved", and the line turns green until the next change.
+      $("phrMsg").textContent = "✓ Saved. The next Phrasly request uses these.";
+      $("phrMsg").classList.add("ok");
+      toast("Phrasly settings saved: " + summary(saved));
     } catch (e) {
       $("phrMsg").textContent = e.message;
       $("phrSave").disabled = false;
+      toast("Phrasly settings not saved: " + e.message);
     }
   });
 

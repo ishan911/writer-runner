@@ -95,6 +95,7 @@ dialog .foot { display: flex; gap: 8px; margin-top: 20px; }
 .more { text-align: center; }
 .toast { position: fixed; top: 16px; right: 16px; background: #18181b; color: #fff; padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 9; }
 .toast.show { opacity: 1; }
+#phrMsg.ok { color: #15803d; font-weight: 600; }
 @media (max-width: 700px) { .wrap { padding: 14px 10px 60px; } }
 @media (prefers-reduced-motion: reduce) { .dot.s i { animation: none; } .pb i { transition: none; } }
 
