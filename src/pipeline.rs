@@ -866,7 +866,7 @@ async fn proofread(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &
     db::update_draft(&ctx.db, draft.id, 3, &[("rating_3", json!(rating)), ("ai_after", json!(ai)), ("ai_classes_after", classes)]).await?;
     live.log(format!("AI %: {ai}"));
     let model = s.string("model");
-    db::stamp_prompts(&ctx.db, draft.id, 3, &[("main", s.prompt_version("main"), &model), ("rating", s.prompt_version("rating"), &model)]).await?;
+    db::stamp_prompts(&ctx.db, draft.id, 3, &[("final", s.prompt_version("final"), &model), ("rating", s.prompt_version("rating"), &model)]).await?;
 
     if ai > s.int("target_ai", 20) {
         attention(ctx, draft.id, 3, "high_ai", None).await?;

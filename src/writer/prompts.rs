@@ -195,9 +195,10 @@ pub fn stage1_user(f: &Fragments, s: &Settings, facts: &Value, original: Option<
     user
 }
 
-/// `ContentGenerator::scrubSystem`.
+/// `ContentGenerator::scrubSystem`: the final prompt alone, not main
+/// (2026-12-25, owner's choice), so the page edits the scrub on its own.
 pub fn scrub_system(f: &Fragments, s: &Settings) -> String {
-    format!("{}\n\n{}\n\n{}\n\n{}", s.prompt("main"), f.cg("SCRUB_RULE"), f.cg("FENCE_RULE"), f.cg("PROOFREAD_FORMAT"))
+    format!("{}\n\n{}\n\n{}\n\n{}", s.prompt("final"), f.cg("SCRUB_RULE"), f.cg("FENCE_RULE"), f.cg("PROOFREAD_FORMAT"))
 }
 
 /// `ContentGenerator::scrubUser`.
@@ -366,6 +367,24 @@ mod tests {
         let g = GameData { name: "Sakura Dorm Life".into(), developer_name: Some(String::new()), ..Default::default() };
         let r = json!({"found": true, "status": "Unknown", "facts": ["Nine chapters.", "Could not find a release date."]});
         assert_eq!(facts(&g, Some(&r), Some("Romance")), json!({"name": "Sakura Dorm Life", "primary_tag": "Romance", "verified_facts": ["Nine chapters."]}));
+    }
+
+    // 2026-12-25: the scrub sends the final prompt alone; main only writes.
+    #[test]
+    fn the_scrub_sends_the_final_prompt_not_main() {
+        let cfg = crate::config::Config {
+            raw: json!({"version": 1, "fragments": {"ContentGenerator": {"SCRUB_RULE": "SCRUB", "FENCE_RULE": "FENCE", "PROOFREAD_FORMAT": "FORMAT"}}}),
+            path: Default::default(),
+        };
+        let s = Settings {
+            stored: json!({"final_prompt": "EDITED FINAL"}).as_object().cloned().unwrap(),
+            catalogue: json!({"main": {"setting": "main_prompt", "file": "main"}, "final": {"setting": "final_prompt", "file": "final"}}).as_object().cloned().unwrap(),
+            files: json!({"main": "MAIN FILE", "final": "FINAL FILE"}).as_object().cloned().unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(scrub_system(&Fragments(&cfg), &s), "EDITED FINAL\n\nSCRUB\n\nFENCE\n\nFORMAT");
+        let built_in = Settings { stored: Default::default(), ..s };
+        assert_eq!(scrub_system(&Fragments(&cfg), &built_in), "FINAL FILE\n\nSCRUB\n\nFENCE\n\nFORMAT");
     }
 
     #[test]

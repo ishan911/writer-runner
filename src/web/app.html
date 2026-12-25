@@ -50,11 +50,14 @@
 
   <div id="viewGame">
     <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
-      <div class="ph"><p class="dim">How to write the text, and what to fix after Phrasly. Used from the next text on.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="ph"><p class="dim">How to write the text. Used from the next text on.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
       <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Main prompt"></div><span class="dim wc"></span></details>
     <details class="prompt" data-key="research"><summary><b>Research prompt</b> <span class="dim ver"></span></summary>
       <div class="ph"><p class="dim">What the AI looks up about each game before it writes.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
       <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Research prompt"></div><span class="dim wc"></span></details>
+    <details class="prompt" data-key="final"><summary><b>Final step prompt</b> <span class="dim ver"></span></summary>
+      <div class="ph"><p class="dim">Step 4: what the AI does to the Phrasly text. Only this prompt is sent, not the Main prompt: it edits the Phrasly text, with the first version for meaning.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
+      <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Final step prompt"></div><span class="dim wc"></span></details>
 
     <p class="tip">Select games to start. Picking games sends no requests and uses no credits.</p>
     <div class="selbar">
