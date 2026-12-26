@@ -323,3 +323,12 @@ tr.tdetail .err { color: #b91c1c; margin: 8px 0 0; }
 .switch[aria-checked="true"]::after { left: 21px; }
 .linkbtn { border: 0; background: none; color: #71717a; font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
 .linkbtn:hover { color: #18181b; text-decoration: underline; }
+
+/* The Meta badge opens its pop-up like Words and Screenshots. */
+button.pill { font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
+.meta-pop h4 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: #3f3f46; }
+.meta-pop h4:first-child { margin-top: 4px; }
+.meta-pop h4 span { font-weight: 400; margin-left: 6px; }
+.meta-pop p { margin: 0; font-size: 14px; line-height: 1.5; color: #18181b; }
+.meta-pop .bad-n { color: #b91c1c; }
+button.pill:hover, button.pill.on { box-shadow: 0 0 0 2px #93c5fd; }

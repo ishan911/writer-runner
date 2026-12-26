@@ -191,7 +191,7 @@ function row(r) {
     <td>${quality}</td>
     <td><div class="stack tg">${tagLine("On game", onGame(r).length, "", "Tags the game already had before the AI")}${wait ? later : tagLine("Found", "+" + found(r).length, "", "Tags the AI found and approved: Approve puts them on the game")}${wait ? "" : tagLine("Suggested", "+" + r.suggested.length, "dash", "Tags the AI is less sure of: click one to add it")}${wait ? "" : tagLine("Total", n, low ? "bad" : "good", "Every tag, on the game, found and suggested")}${deeperButton(r)}</div></td>
     <td><button class="num ${r.shots ? "" : "bad"}" data-pop="screenshots" aria-label="${r.shots} screenshots, show them">${r.shots}</button></td>
-    <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span>`}</td>
+    <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<button class="pill ${r.meta_ok ? "good" : "warm"}" data-pop="meta" aria-label="${esc(r.meta)}, show the meta title and description">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</button>`}</td>
     <td><span class="pill ${state}">${label}</span>${why}</td>
     <td><div class="acts">${buttons(r)}</div></td></tr>` + (open.has(r.id) ? `<tr class="detail"><td colspan="11">${chips(r)}</td></tr>` : "");
 }
@@ -305,16 +305,24 @@ async function show(btn) {
   const r = rowOf(btn), kind = btn.dataset.pop;
   show.btn = btn;
   const title = (t) => `<h3>${esc(r.game)} &middot; ${t}</h3>`;
-  const head = title(kind === "text" ? `${r.words} words` : `${r.shots} screenshots`);
+  const head = title(kind === "text" ? `${r.words} words` : kind === "meta" ? "Meta" : `${r.shots} screenshots`);
   // A quick pass over the column would ask for every row on the way.
   await new Promise((ok) => setTimeout(ok, 120));
   if (show.btn !== btn) return;
   place(btn, `<div class="head">${head}</div><div class="dim">Loading…</div>`);
   try {
-    const d = await get(kind, r.id);
+    // The meta comes with the text (one request, cached for both).
+    const d = await get(kind === "meta" ? "text" : kind, r.id);
     if (show.btn !== btn) return;
     if (kind === "text") {
       place(btn, `<div class="head">${head}${linkCount(d)}</div>`, textNodes(d));
+    } else if (kind === "meta") {
+      // Hover to read them without opening View (owner, 2026-12-26). The
+      // description's count is against the same limits the badge checks.
+      const len = (s) => [...s].length;
+      const desc = d.meta_description, n = len(desc), off = n < limits.meta_min || n > limits.meta_max;
+      place(btn, `<div class="head">${head}</div><div class="meta-pop"><h4>Meta title <span class="dim">${len(d.meta_title)} characters</span></h4><p>${d.meta_title ? esc(d.meta_title) : '<span class="dim">none</span>'}</p>`
+        + `<h4>Meta description <span class="${off ? "bad-n" : "dim"}">${n} characters (${limits.meta_min}–${limits.meta_max})</span></h4><p>${desc ? esc(desc) : '<span class="dim">none</span>'}</p></div>`);
     } else {
       place(btn, `<div class="head">${head}</div>` + (d.length
         ? `<div class="grid">${d.map((s) => `<a href="${esc(s.full)}" target="_blank" rel="noopener"><img src="${esc(s.thumb)}" alt=""></a>`).join("")}</div>`
@@ -329,7 +337,7 @@ function place(btn, html, node) {
   pop.innerHTML = html;
   if (node) pop.append(node);
   pop.classList.add("show");
-  tb.querySelectorAll(".num.on").forEach((e) => e.classList.remove("on"));
+  tb.querySelectorAll("[data-pop].on").forEach((e) => e.classList.remove("on"));
   btn.classList.add("on");
   const b = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
   pop.style.left = Math.min(Math.max(8, b.left + b.width / 2 - w / 2), innerWidth - w - 8) + "px";
@@ -339,7 +347,7 @@ function place(btn, html, node) {
 function hide() {
   show.btn = pinned = null;
   pop.classList.remove("show");
-  tb.querySelectorAll(".num.on").forEach((e) => e.classList.remove("on"));
+  tb.querySelectorAll("[data-pop].on").forEach((e) => e.classList.remove("on"));
   if (late) render();
   late = false;
 }

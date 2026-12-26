@@ -230,7 +230,7 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, Failed> {
     let rows = rows::all(&app.db, &app.cfg, &limits).await?;
     Ok(Json(json!({
         "rows": rows,
-        "limits": {"target_ai": limits.target_ai, "min_tags": limits.min_tags, "min_words": limits.min_words, "words_ok": limits.words_ok},
+        "limits": {"target_ai": limits.target_ai, "min_tags": limits.min_tags, "min_words": limits.min_words, "words_ok": limits.words_ok, "meta_min": limits.meta_min, "meta_max": limits.meta_max},
     })))
 }
 
