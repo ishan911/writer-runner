@@ -319,9 +319,11 @@ async function show(btn) {
     } else if (kind === "meta") {
       // Hover to read them without opening View (owner, 2026-12-26). The
       // description's count is against the same limits the badge checks.
+      // The text answer is {draft: {meta_title, meta_description, …}, html, links}, as View reads it.
       const len = (s) => [...s].length;
-      const desc = d.meta_description, n = len(desc), off = n < limits.meta_min || n > limits.meta_max;
-      place(btn, `<div class="head">${head}</div><div class="meta-pop"><h4>Meta title <span class="dim">${len(d.meta_title)} characters</span></h4><p>${d.meta_title ? esc(d.meta_title) : '<span class="dim">none</span>'}</p>`
+      const titleText = d.draft?.meta_title || "", desc = d.draft?.meta_description || "";
+      const n = len(desc), off = n < limits.meta_min || n > limits.meta_max;
+      place(btn, `<div class="head">${head}</div><div class="meta-pop"><h4>Meta title <span class="dim">${len(titleText)} characters</span></h4><p>${titleText ? esc(titleText) : '<span class="dim">none</span>'}</p>`
         + `<h4>Meta description <span class="${off ? "bad-n" : "dim"}">${n} characters (${limits.meta_min}–${limits.meta_max})</span></h4><p>${desc ? esc(desc) : '<span class="dim">none</span>'}</p></div>`);
     } else {
       place(btn, `<div class="head">${head}</div>` + (d.length
