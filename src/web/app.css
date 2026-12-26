@@ -93,10 +93,19 @@ dialog p { margin: 0; }
 dialog .text { max-height: none; font-size: 15px; }
 dialog .foot { display: flex; gap: 8px; margin-top: 20px; }
 .more { text-align: center; }
-.toast { position: fixed; top: 12px; left: 16px; right: 16px; padding: 11px 16px; border-radius: 8px; font-size: 13px; line-height: 1.4; background: #d6f1e2; color: #14532d; box-shadow: 0 1px 2px rgba(0,0,0,.06); opacity: 0; transform: translateY(-6px); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 9; }
-.toast.show { opacity: 1; transform: none; }
-.toast.warn { background: #fdf0c8; color: #713f12; }
-.toast.bad { background: #fde1df; color: #7f1d1d; }
+/* Filament's notification card (max-w-sm rounded-xl shadow-lg ring-1, a 50 tint, a 400 icon). */
+.toast { position: fixed; top: 16px; right: 16px; width: min(384px, calc(100vw - 32px)); opacity: 0; transform: translateX(48px); transition: opacity .3s, transform .3s; pointer-events: none; z-index: 9; }
+.toast.show { opacity: 1; transform: none; pointer-events: auto; }
+.toast-card { display: flex; gap: 12px; align-items: flex-start; padding: 16px; border-radius: 12px; background: #f0fdf4; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1), 0 0 0 1px rgba(22,163,74,.2); }
+.toast-card p { flex: 1; margin: 0; padding-top: 2px; font-size: 14px; font-weight: 500; line-height: 1.43; color: #030712; }
+.toast .ti { width: 24px; height: 24px; flex: none; color: #4ade80; }
+.toast .tx { flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin-top: 2px; padding: 0; border: 0; background: none; color: #9ca3af; cursor: pointer; }
+.toast .tx:hover { color: #6b7280; }
+.toast .tx svg { width: 20px; height: 20px; }
+.toast.warn .toast-card { background: #fffbeb; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1), 0 0 0 1px rgba(217,119,6,.2); }
+.toast.warn .ti { color: #fbbf24; }
+.toast.bad .toast-card { background: #fef2f2; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1), 0 0 0 1px rgba(220,38,38,.2); }
+.toast.bad .ti { color: #f87171; }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; transform: none; } }
 #phrMsg.ok { color: #15803d; font-weight: 600; }
 @media (max-width: 700px) { .wrap { padding: 14px 10px 60px; } }

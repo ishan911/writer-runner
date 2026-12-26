@@ -34,15 +34,24 @@ function get(kind, id) {
   return cache.get(key);
 }
 
-// As the admin's notices look (owner, 2026-12-25): a full-width bar across the
-// top, green for done, amber for "do this first", red for a failure. A failure
-// stays longer: it is the one people need to read.
+// Filament's notification card, as in the bsfg admin (owner, 2026-12-26: "a
+// bubble like in bsfg admin panel"): top right, white with a tint of its
+// colour, its heroicon, a close button. Replaces the full-width bar of
+// 2026-12-25. Failures stay longer, as they need reading.
+const TOAST_ICON = {
+  ok: "M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+  warn: "M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z",
+  bad: "m9.75 9.75 4.5 4.5m0-4.5-4.5 4.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+};
+const svg = (d, cls) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="${d}"/></svg>`;
+
 function toast(t, kind = "ok") {
   const el = $("toast");
-  el.textContent = t;
+  el.innerHTML = `<div class="toast-card">${svg(TOAST_ICON[kind] || TOAST_ICON.ok, "ti")}<p>${esc(t)}</p><button class="tx" aria-label="Close">${svg("M6 18 18 6M6 6l12 12", "")}</button></div>`;
   el.className = `toast ${kind} show`;
+  el.querySelector(".tx").onclick = () => el.classList.remove("show");
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove("show"), kind === "bad" ? 6000 : 3000);
+  toast.t = setTimeout(() => el.classList.remove("show"), kind === "bad" ? 8000 : 5000);
 }
 
 async function load() {
@@ -571,11 +580,16 @@ function syncGenerate() {
   if (!info) return;
   const take = n || Math.min(howMany, info.waiting || 0);
   const writing = batch && (batch.status === "running" || batch.status === "paused");
-  $("genMain").textContent = n ? `Generate ${plural(n, "selected text", "selected texts")}` : `Generate ${take} texts`;
+  $("genMain").textContent = n ? `Generate ${plural(n, "selected text", "selected texts")}` : `Generate ${plural(take, "text", "texts")}`;
+  // The count buttons ask for up to N; Generate takes what qualifies. With 2
+  // games waiting, "10" said 10 and the button "Generate 1 texts" with no reason
+  // given, which read as a fault (owner, 2026-12-26).
+  const short = !n && take > 0 && take < howMany;
   const few = [...picked.values()].filter((g) => g.shots < info.min_screenshots).length;
   $("genNote").textContent = info.problem ? info.problem
     : writing ? "A batch is being written"
     : !take ? `No games waiting with ${info.min_screenshots} or more screenshots`
+    : short ? `Only ${plural(take, "game is", "games are")} waiting with ${info.min_screenshots}+ screenshots · about ${money(take)}`
     : `About ${money(take)}` + (n ? (few ? `, ${few} under ${info.min_screenshots} screenshots` : ", only the ones ticked") : `, minimum ${info.min_screenshots} screenshots`);
   $("genGo").disabled = !!info.problem || writing || !take || sending;
 }
