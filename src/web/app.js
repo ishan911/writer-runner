@@ -76,6 +76,13 @@ const isBusy = (r) => r.status === "running" || r.status === "queued";
 
 const FILTERS = { all: () => true, clean: (r) => r.clean, flag: (r) => r.flagged, fail: (r) => r.status === "attention" && r.ai === null, sent: (r) => r.status === "sent" };
 const tags = (r) => r.added.length + r.suggested.length;
+// "Added" used to count the game's own tags (mostly from the F95 import) with
+// what the AI found, so a queued game showed 30-60 tags in a blink and looked
+// like research had been skipped (Danny, 2026-12-26). The two are split, and
+// the AI's lines wait for its tags: they reach the draft with the writing step.
+const onGame = (r) => r.added.filter((t) => t.on_game);
+const found = (r) => r.added.filter((t) => !t.on_game);
+const tagsPending = (r) => isBusy(r) && !found(r).length && !r.suggested.length;
 const KEYS = {
   game: (r) => r.game.toLowerCase(), ai: (r) => r.ai, words: (r) => r.words, quality: (r) => r.quality,
   tags, shots: (r) => r.shots, meta: (r) => (r.meta_ok ? 1 : 0),
@@ -155,11 +162,12 @@ function row(r) {
   const cover = r.cover ? `<img class="cover" src="${esc(r.cover)}" alt="" loading="lazy" data-letters="${letters}" data-full="${esc(r.cover_full)}">` : `<span class="cover">${letters}</span>`;
   const words = r.words < limits.min_words ? "bad" : r.words < limits.words_ok ? "warm" : "";
   const quality = r.quality === null ? `<span class="dim">none</span>` : `<span class="pill ${r.quality >= 7 ? "good" : r.quality >= 4 ? "warm" : "bad"}">${r.quality}/10</span>`;
-  const n = tags(r), low = n < limits.min_tags;
+  const n = tags(r), wait = tagsPending(r), low = !wait && n < limits.min_tags;
   const state = { ready: r.clean ? "good" : "info", sent: "good", running: "warm", attention: "bad" }[r.status] || "warm";
   // Why a finished text is not under Clean, which nothing else on the row says in words.
   const why = r.status === "ready" && r.problem ? `<div class="dim">${esc(r.problem)}</div>` : "";
-  const tagLine = (name, count, cls) => `<button class="p ${cls}" data-do="tags" aria-expanded="${open.has(r.id)}"><span>${name}</span><span>${count}</span></button>`;
+  const tagLine = (name, count, cls, title) => `<button class="p ${cls}" data-do="tags" aria-expanded="${open.has(r.id)}" title="${title}"><span>${name}</span><span>${count}</span></button>`;
+  const later = `<span class="dim">after research</span>`;
   const label = r.status === "running" ? `${esc(r.label)} <span class="pct" data-pct="${r.id}">${percent(r)}%</span>` : esc(r.label);
   return `<tr class="row ${r.status}" data-id="${r.id}">
     <td><input type="checkbox" data-sel aria-label="Select ${esc(r.game)}"${isBusy(r) ? " disabled" : ""}></td>
@@ -168,7 +176,7 @@ function row(r) {
     <td>${score(r)}</td>
     <td>${r.words || r.status === "attention" ? `<button class="num ${words}" data-pop="text" aria-label="${r.words} words, show the text">${r.words}</button>` : `<span class="dim">…</span>`}</td>
     <td>${quality}</td>
-    <td><div class="stack tg">${tagLine("Added", r.added.length, "")}${tagLine("Suggested", "+" + r.suggested.length, "dash")}${tagLine("Total", n, low ? "bad" : "good")}${deeperButton(r)}</div></td>
+    <td><div class="stack tg">${tagLine("On game", onGame(r).length, "", "Tags the game already had before the AI")}${wait ? later : tagLine("Found", "+" + found(r).length, "", "Tags the AI found and approved: Approve puts them on the game")}${wait ? "" : tagLine("Suggested", "+" + r.suggested.length, "dash", "Tags the AI is less sure of: click one to add it")}${wait ? "" : tagLine("Total", n, low ? "bad" : "good", "Every tag, on the game, found and suggested")}${deeperButton(r)}</div></td>
     <td><button class="num ${r.shots ? "" : "bad"}" data-pop="screenshots" aria-label="${r.shots} screenshots, show them">${r.shots}</button></td>
     <td>${isBusy(r) && !r.meta_ok ? `<span class="dim">…</span>` : `<span class="pill ${r.meta_ok ? "good" : "warm"}">${r.meta_ok ? "&#10003; " : ""}${esc(r.meta)}</span>`}</td>
     <td><span class="pill ${state}">${label}</span>${why}</td>
@@ -200,7 +208,7 @@ function chips(r) {
     ? `<span class="chip ${t.on_game ? "" : cls}">${esc(t.name)}</span>`
     : `<button class="chip ${cls}${r.fresh.includes(t.id) ? " new" : ""}" data-tag="${t.id}" data-accept="${cls === "sg"}" title="${title}">${esc(t.name)}</button>`;
   const list = (tags, cls, title) => tags.map((t) => chip(t, cls, title)).join("") || `<span class="dim">none</span>`;
-  return `<div class="chips" data-draft="${r.id}"><b>Added</b>${list(r.added, "ok", "Approve puts it on the game. Click to take it back")}<b>Suggested</b>${list(r.suggested, "sg", "Click to add it")}</div>`;
+  return `<div class="chips" data-draft="${r.id}"><b>On game</b>${list(onGame(r), "ok", "")}<b>Found</b>${list(found(r), "ok", "Approve puts it on the game. Click to take it back")}<b>Suggested</b>${list(r.suggested, "sg", "Click to add it")}</div>`;
 }
 
 /** The rows on screen, kept while their HTML is the same: a batch changes a few
