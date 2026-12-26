@@ -83,7 +83,11 @@ const isBusy = (r) => r.status === "running" || r.status === "queued";
 
 // ---- which rows, in which order ------------------------------------------
 
-const FILTERS = { all: () => true, clean: (r) => r.clean, flag: (r) => r.flagged, fail: (r) => r.status === "attention" && r.ai === null, sent: (r) => r.status === "sent" };
+// An approved text leaves the list once Approve is pressed (owner, 2026-12-26):
+// the list is what is still to check. It stays under "Sent to game approval",
+// which is where Undo is.
+const open_ = (r) => r.status !== "sent";
+const FILTERS = { all: open_, clean: (r) => open_(r) && r.clean, flag: (r) => open_(r) && r.flagged, fail: (r) => r.status === "attention" && r.ai === null, sent: (r) => r.status === "sent" };
 const tags = (r) => r.added.length + r.suggested.length;
 // "Added" used to count the game's own tags (mostly from the F95 import) with
 // what the AI found, so a queued game showed 30-60 tags in a blink and looked
@@ -247,11 +251,11 @@ function render() {
     t.classList.toggle("on", t.dataset.f === filter);
     t.querySelector("b").textContent = scoped().filter(FILTERS[t.dataset.f]).length;
   }
-  const mine = split() ? rows.filter(inBatch).length : 0;
+  const mine = split() ? rows.filter((r) => inBatch(r) && open_(r)).length : 0;
   $("scope").hidden = !split();
   for (const b of $("scope").querySelectorAll("button")) {
     b.classList.toggle("on", b.dataset.s === scope);
-    b.querySelector("b").textContent = b.dataset.s === "batch" ? mine : rows.length - mine;
+    b.querySelector("b").textContent = b.dataset.s === "batch" ? mine : rows.filter(open_).length - mine;
   }
   for (const th of document.querySelectorAll("th[data-k]")) {
     const on = th.dataset.k === sortKey;
@@ -586,11 +590,14 @@ function syncGenerate() {
   // given, which read as a fault (owner, 2026-12-26).
   const short = !n && take > 0 && take < howMany;
   const few = [...picked.values()].filter((g) => g.shots < info.min_screenshots).length;
+  // No minimum since 2026-12-26 (bsfg page.min_screenshots 0): then the notes
+  // name no screenshot count, which would read "0 or more".
+  const min = info.min_screenshots, withShots = min > 0 ? ` with ${min}+ screenshots` : "";
   $("genNote").textContent = info.problem ? info.problem
     : writing ? "A batch is being written"
-    : !take ? `No games waiting with ${info.min_screenshots} or more screenshots`
-    : short ? `Only ${plural(take, "game is", "games are")} waiting with ${info.min_screenshots}+ screenshots · about ${money(take)}`
-    : `About ${money(take)}` + (n ? (few ? `, ${few} under ${info.min_screenshots} screenshots` : ", only the ones ticked") : `, minimum ${info.min_screenshots} screenshots`);
+    : !take ? `No games waiting${withShots}`
+    : short ? `Only ${plural(take, "game is", "games are")} waiting${withShots} · about ${money(take)}`
+    : `About ${money(take)}` + (n ? (few ? `, ${few} under ${min} screenshots` : ", only the ones ticked") : min > 0 ? `, minimum ${min} screenshots` : "");
   $("genGo").disabled = !!info.problem || writing || !take || sending;
 }
 
