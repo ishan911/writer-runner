@@ -324,7 +324,11 @@ async function show(btn) {
       const titleText = d.draft?.meta_title || "", desc = d.draft?.meta_description || "";
       const n = len(desc), off = n < limits.meta_min || n > limits.meta_max;
       place(btn, `<div class="head">${head}</div><div class="meta-pop"><h4>Meta title <span class="dim">${len(titleText)} characters</span></h4><p>${titleText ? esc(titleText) : '<span class="dim">none</span>'}</p>`
-        + `<h4>Meta description <span class="${off ? "bad-n" : "dim"}">${n} characters (${limits.meta_min}–${limits.meta_max})</span></h4><p>${desc ? esc(desc) : '<span class="dim">none</span>'}</p></div>`);
+        + `<h4>Meta description <span class="${off ? "bad-n" : "dim"}">${n} characters (${limits.meta_min}–${limits.meta_max})</span></h4><p>${desc ? esc(desc) : '<span class="dim">none</span>'}</p>`
+        // On a text still to check only. The pop-up closes when the pointer
+        // leaves the badge, so it says to click the badge first.
+        + (can.meta(r) ? `<div class="meta-foot"><button class="btn sm" data-meta="${r.id}"${pinned === btn ? "" : " disabled"}>Regenerate meta</button><span class="dim">${pinned === btn ? "A new description from the text, about one AI call. The title follows its usual form." : "Click the badge to keep this open."}</span></div>` : "")
+        + `</div>`);
     } else {
       place(btn, `<div class="head">${head}</div>` + (d.length
         ? `<div class="grid">${d.map((s) => `<a href="${esc(s.full)}" target="_blank" rel="noopener"><img src="${esc(s.thumb)}" alt=""></a>`).join("")}</div>`
@@ -418,8 +422,9 @@ tb.addEventListener("click", (e) => {
   if (b.dataset.pop) {
     if (pinned === b) return hide();
     // Already up from the hover: keep it. Otherwise (touch, keyboard) open it.
-    if (show.btn !== b) show(b);
+    // Meta draws again once kept, as its Regenerate button works only then.
     pinned = b;
+    if (show.btn !== b || b.dataset.pop === "meta") show(b);
   } else if (b.dataset.do === "view") {
     openView(rowOf(b));
   } else if (DO[b.dataset.do]) {
@@ -746,6 +751,7 @@ const can = {
   regenerate: (r) => !isBusy(r) && r.status !== "sent" && r.deeper !== "running",
   deeper: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
   undo: (r) => r.status === "sent" && r.can_undo,
+  meta: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
   delete: (r) => !isBusy(r) && r.deeper !== "running",
 };
 /** Few tags, and not looked for before: a second search finds the same. */
@@ -1030,3 +1036,26 @@ addEventListener("beforeunload", (e) => dirty.size && e.preventDefault());
 
 loadStart();
 load().then(live);
+
+// "Regenerate meta" in the Meta pop-up: one paid call on the click, so one at
+// a time, and the pop-up shows the new pair when it comes back.
+pop.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-meta]");
+  if (!b || b.disabled) return;
+  const r = rows.find((x) => x.id === +b.dataset.meta);
+  b.disabled = true;
+  b.textContent = "Writing…";
+  try {
+    const d = await api(`/api/drafts/${r.id}/meta`, {});
+    cache.delete("text:" + r.id);
+    toast(d.problem ? `${r.game}: new meta kept, but ${d.problem.charAt(0).toLowerCase() + d.problem.slice(1)}` : `${r.game}: meta regenerated`, d.problem ? "warn" : "ok");
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+  await again();
+  const badge = tb.querySelector(`tr[data-id="${r.id}"] [data-pop="meta"]`);
+  if (badge) {
+    pinned = badge;
+    show(badge);
+  } else hide();
+});

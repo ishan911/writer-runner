@@ -100,6 +100,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/drafts/delete", post(delete))
         .route("/api/drafts/deeper", post(deeper))
         .route("/api/drafts/{id}/tag", post(tag))
+        .route("/api/drafts/{id}/meta", post(regenerate_meta))
         .route("/api/prompts", get(prompts).post(save_prompt))
         .route("/api/phrasly", get(phrasly).post(save_phrasly))
         .route("/api/sites", post(add_site))
@@ -339,6 +340,12 @@ struct Tag {
 
 async fn tag(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>, Json(t): Json<Tag>) -> Result<Json<Value>, Failed> {
     Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{id}/tag"), json!({"tag": t.tag, "accept": t.accept})).await?))
+}
+
+/// "Regenerate meta" in the Meta pop-up: Laravel's RegenerateMeta, one paid
+/// call on the click (owner, 2026-12-26).
+async fn regenerate_meta(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
+    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{id}/meta"), json!({})).await?))
 }
 
 async fn prompts(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {

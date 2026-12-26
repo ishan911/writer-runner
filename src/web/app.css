@@ -332,3 +332,4 @@ button.pill { font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 .meta-pop p { margin: 0; font-size: 14px; line-height: 1.5; color: #18181b; }
 .meta-pop .bad-n { color: #b91c1c; }
 button.pill:hover, button.pill.on { box-shadow: 0 0 0 2px #93c5fd; }
+.meta-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e4e4e7; font-size: 12px; }
