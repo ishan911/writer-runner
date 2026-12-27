@@ -401,6 +401,17 @@ pub async fn tag_names(db: &Pool, ids: &[i64]) -> Result<Vec<(i64, String)>> {
     Ok(out)
 }
 
+/// `$game->tags()->reorder('sorting')->pluck('name')`: the meta title call's
+/// fallback order, most important first as far as anything records it.
+pub async fn game_tag_names(db: &Pool, game_id: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "select `name` from `tags` inner join `game_tag` on `tags`.`id` = `game_tag`.`tag_id` where `game_tag`.`game_id` = ? and `tags`.`deleted_at` is null order by `sorting` asc",
+    )
+    .bind(game_id)
+    .fetch_all(db)
+    .await?)
+}
+
 /// `PrimaryTag::for`: research's pick, else the game's most important tag.
 pub async fn primary_tag(db: &Pool, draft: &Draft) -> Result<Option<String>> {
     if let Some(id) = draft.primary_tag_id {

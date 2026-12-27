@@ -639,6 +639,7 @@ async fn write(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &Stag
     let chips = tag_chips(ctx, &draft.suggested_tag_ids, &draft.check_tag_ids, &writer_tags, &on_game).await?;
     let hits = phrases::find(Some(&txt), s, &ctx.cfg);
     let title_max = ctx.cfg.int("game_review.meta_title_max", 55).max(1) as usize;
+    let title = meta_title(ctx, s, draft, &game.name, primary.as_deref(), &chips, &txt, title_max, usage).await?;
 
     db::update_draft(
         &ctx.db,
@@ -646,7 +647,7 @@ async fn write(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &Stag
         1,
         &[
             ("text_step1", json!(txt)),
-            ("meta_title", json!(meta::title(&game.name, primary.as_deref(), title_max))),
+            ("meta_title", json!(title)),
             ("meta_description", if meta_desc.is_empty() { Value::Null } else { json!(meta_desc) }),
             ("meta_unique", json!(problem.is_none())),
             ("meta_tags", chips),
@@ -660,6 +661,55 @@ async fn write(ctx: &Ctx, s: &Settings, draft: &Draft, live: &Live, usage: &Stag
     .await?;
     db::stamp_prompts(&ctx.db, draft.id, 1, &[("main", s.prompt_version("main"), &s.string("model"))]).await?;
     Ok(Outcome::Advance)
+}
+
+/// `Support\MetaTitle::write`: the title by the Meta title prompt, one small
+/// call. Never no title and never a failed stage for it: an empty answer, one
+/// over the ceiling, or a failed call falls back to the code title, with the
+/// reason as a note. Tags in MetaTitle::tags' order: primary, research and
+/// to-check chips, then the game's own by sorting.
+#[allow(clippy::too_many_arguments)]
+async fn meta_title(ctx: &Ctx, s: &Settings, draft: &Draft, name: &str, primary: Option<&str>, chips: &Value, txt: &str, max: usize, usage: &StageUsage) -> Result<String, StageError> {
+    let mut tags: Vec<String> = vec![];
+    let mut push = |n: &str| {
+        if !n.is_empty() && !tags.iter().any(|t| php::lower(t) == php::lower(n)) {
+            tags.push(n.to_string());
+        }
+    };
+    if let Some(p) = primary {
+        push(p);
+    }
+    for c in chips.as_array().into_iter().flatten() {
+        if !truthy(&c["removed"]) && matches!(c["source"].as_str(), Some("research" | "check")) {
+            push(c["name"].as_str().unwrap_or(""));
+        }
+    }
+    for n in db::game_tag_names(&ctx.db, draft.game_id).await? {
+        push(&n);
+    }
+    // `meta_title_avoid_tags` ("Visual Novel"): never in a title, the
+    // fallback's included (research's primary is it nine times in ten).
+    let avoid: Vec<String> = s.get("meta_title_avoid_tags").as_array().into_iter().flatten().filter_map(Value::as_str).map(php::lower).filter(|a| !a.is_empty()).collect();
+    let usable = tags.iter().find(|t| !avoid.contains(&php::lower(t))).map(String::as_str);
+    let fallback = meta::title(name, usable, max);
+    // A config.json from before the Meta title prompt: no prompt, no call.
+    if php::trim(&s.prompt("meta_title")).is_empty() {
+        return Ok(fallback);
+    }
+
+    let answer = {
+        let _p = ctx.caps.openai.acquire().await.map_err(|e| service(&e.to_string()))?;
+        ctx.openai.chat(&p::meta_title_system(&Fragments(&ctx.cfg), s), &p::meta_title_user(name, primary, &tags, txt), &chat_options(s), usage).await
+    };
+    let note = match answer.map(|a| trim_quotes(&a)) {
+        Ok(t) if t.is_empty() => "Meta title: the AI's was empty, so it was built by code.".to_string(),
+        Ok(t) if t.chars().count() <= max && avoid.iter().any(|a| php::lower(&t).contains(a.as_str())) => "Meta title: the AI's was naming an avoided tag, so it was built by code.".to_string(),
+        Ok(t) if t.chars().count() <= max => return Ok(t),
+        Ok(t) => format!("Meta title: the AI's was {} characters, over {max}, so it was built by code.", t.chars().count()),
+        Err(e) => format!("Meta title: the AI did not write one ({e}), so it was built by code."),
+    };
+    db::activity(&ctx.db, draft.id, 1, "note", None, Some(&note), None).await;
+    Ok(fallback)
 }
 
 /// The meta description with surrounding whitespace and quotes trimmed

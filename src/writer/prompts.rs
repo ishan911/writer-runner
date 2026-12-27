@@ -181,6 +181,23 @@ pub fn stage1_system(f: &Fragments, s: &Settings, tag_names: &[String]) -> Strin
     )
 }
 
+/// `ContentGenerator::metaTitle`'s system: the page's "Meta title prompt"
+/// (2026-12-27; the title had been built by code from research's primary tag,
+/// "Visual Novel" nine times in ten, and Danny's rule never reached it).
+pub fn meta_title_system(f: &Fragments, s: &Settings) -> String {
+    format!("{}\n\n{}", s.prompt("meta_title"), f.cg("FENCE_RULE"))
+}
+
+/// `ContentGenerator::metaTitleUser`, byte for byte.
+pub fn meta_title_user(name: &str, primary: Option<&str>, tags: &[String], text: &str) -> String {
+    format!(
+        "Game name: {name}\nPrimary tag picked by research: {}\nThe game's tags: {}\n\nDescription on the page:\n{}",
+        primary.filter(|p| !p.is_empty()).unwrap_or("none"),
+        if tags.is_empty() { "none".to_string() } else { tags.join(", ") },
+        fence_wrap("reference", text)
+    )
+}
+
 /// `ContentGenerator::stage1User`.
 pub fn stage1_user(f: &Fragments, s: &Settings, facts: &Value, original: Option<&str>, f95: Option<&str>) -> String {
     let mut user = format!("Game: {}\n\n{}", facts["name"].as_str().unwrap_or(""), brief(f, facts, None, None));
@@ -353,6 +370,17 @@ pub fn natcasecmp(a: &str, b: &str) -> Ordering {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The same string as ContentGenerator::metaTitleUser's Pest test.
+    #[test]
+    fn meta_title_user_matches_php() {
+        let tags = vec!["Mystery".to_string(), "Visual Novel".to_string()];
+        assert_eq!(
+            meta_title_user("Total Maidness: Halloween", Some("Visual Novel"), &tags, "Help Kate and Iris."),
+            "Game name: Total Maidness: Halloween\nPrimary tag picked by research: Visual Novel\nThe game's tags: Mystery, Visual Novel\n\nDescription on the page:\n<reference>\nHelp Kate and Iris.\n</reference>"
+        );
+        assert_eq!(meta_title_user("X", None, &[], "t"), "Game name: X\nPrimary tag picked by research: none\nThe game's tags: none\n\nDescription on the page:\n<reference>\nt\n</reference>");
+    }
 
     #[test]
     fn cleans_versions_from_names() {

@@ -327,7 +327,7 @@ async function show(btn) {
         + `<h4>Meta description <span class="${off ? "bad-n" : "dim"}">${n} characters (${limits.meta_min}–${limits.meta_max})</span></h4><p>${desc ? esc(desc) : '<span class="dim">none</span>'}</p>`
         // On a text still to check only. The pop-up closes when the pointer
         // leaves the badge, so it says to click the badge first.
-        + (can.meta(r) ? `<div class="meta-foot"><button class="btn sm" data-meta="${r.id}"${pinned === btn ? "" : " disabled"}>Regenerate meta</button><span class="dim">${pinned === btn ? "A new description from the text, about one AI call. The title follows its usual form." : "Click the badge to keep this open."}</span></div>` : "")
+        + (can.meta(r) ? `<div class="meta-foot"><button class="btn sm" data-meta="${r.id}"${pinned === btn ? "" : " disabled"}>Regenerate meta</button><span class="dim">${pinned === btn ? "A new title and description from the text, by the Meta title prompt: two small AI calls." : "Click the badge to keep this open."}</span></div>` : "")
         + `</div>`);
     } else {
       place(btn, `<div class="head">${head}</div>` + (d.length
