@@ -199,6 +199,9 @@ const SHOWN: &str = "g.deleted_at IS NULL
     AND (d.status NOT IN ('approved', 'translated') OR g.published_at IS NULL)
     AND (d.status <> 'waiting' OR COALESCE(d.final_text, '') <> '' OR COALESCE(d.text_step1, '') <> '' OR w.draft_id IS NOT NULL)";
 
+/// Where Approve publishes, a published text is still one to undo for a while.
+const JUST_PUBLISHED: &str = "d.status = 'approved' AND d.before_approval IS NOT NULL AND d.approved_at >= UTC_TIMESTAMP() - INTERVAL 7 DAY AND g.deleted_at IS NULL";
+
 /// Differs when a draft or a batch changed; None while something changed in
 /// the last seconds, as the times are whole seconds. Cheap, so a page left open
 /// does not read every draft every two seconds. A tag put on a game elsewhere is
@@ -259,8 +262,10 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
     // batch Regenerate opened is left out, or a regenerated game would leave
     // the list it was in (Danny, 2026-12-23: "removing all the others").
     const LISTED: &str = crate::web::batch::LISTED;
+    let publishes = cfg.publishes();
+    let shown = if publishes { format!("(({SHOWN}) OR ({JUST_PUBLISHED}))") } else { SHOWN.to_string() };
     let sql = format!(
-        "SELECT d.id, d.game_id, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
+        "SELECT d.id, d.game_id, g.published_at IS NOT NULL AS live, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
                 d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.tag_research, d.banned_hits,
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
@@ -271,11 +276,11 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
                     WHERE i.status = 'queued' AND r.status IN ('running', 'paused') GROUP BY i.draft_id) w ON w.draft_id = d.id
          LEFT JOIN (SELECT i.draft_id, MAX(i.run_id) AS run FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id
                     WHERE r.source = 'page' AND {LISTED} GROUP BY i.draft_id) b ON b.draft_id = d.id
-         WHERE {SHOWN} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
+         WHERE {shown} ORDER BY COALESCE(d.finished_at, d.updated_at, d.created_at) DESC, d.id DESC"
     );
     let mut rows = vec![];
     let lost_after = cfg.int("description_writer.page.tag_research_minutes", 60);
-    // Audited: SHOWN is a constant above.
+    // Audited: `shown` is made of the constants above.
     for r in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await? {
         let game_id = int_col(&r, "game_id")?.unwrap_or(0);
         let mut status: String = r.try_get("status")?;
@@ -322,6 +327,8 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             label: match r.try_get::<Option<String>, _>("error")? {
                 Some(e) if status == "attention" && e == CANCELLED => "Stopped part-way".into(),
                 Some(e) if status == "attention" && reason.as_deref() == Some("error") => why(&e).into(),
+                _ if publishes && status == "ready" => "Ready to publish".into(),
+                _ if publishes && status == "approved" => (if int_col(&r, "live")? == Some(1) { "Published" } else { "Approved, not live" }).into(),
                 _ => label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
             },
             status: match status.as_str() {

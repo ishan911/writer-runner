@@ -87,6 +87,12 @@ impl Config {
         self.get("connected") == &Value::Bool(true)
     }
 
+    /// Approve puts the game on the site there, with no review after it. Only a
+    /// connected site that says so: the home site's games go to its review.
+    pub fn publishes(&self) -> bool {
+        self.is_connected() && self.get("page.features").as_array().is_some_and(|f| f.iter().any(|v| v == "publish"))
+    }
+
     /// The files of the sites this one is home to (WRITER_RUNNER_SITES).
     pub fn sites(&self) -> Vec<PathBuf> {
         self.get("description_writer.runner.sites").as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()

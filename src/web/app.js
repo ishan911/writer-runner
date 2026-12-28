@@ -13,6 +13,8 @@ let cache = new Map(); // "text:1" / "screenshots:1" → a promise; emptied on r
 
 // The site this page is for. Every request names it (for_site, mod.rs), so a tab
 // left open on one site never changes another.
+/** Approve puts the game on this site at once: no review after it. */
+const PUBLISHES = !!document.body.dataset.publish;
 const SITE = { "X-Writer-Site": document.body.dataset.site };
 
 async function api(path, body) {
@@ -839,7 +841,7 @@ const DO = {
   async approve(list) {
     list = list.filter(can.approve);
     const not = list.filter((r) => !r.clean);
-    const lines = [`${list.length === 1 ? "It goes" : "They go"} to Game Approval. Nothing is published.`];
+    const lines = [`${list.length === 1 ? "It goes" : "They go"} ${PUBLISHES ? "live on the site at once." : "to Game Approval. Nothing is published."}`];
     if (not.length) {
       lines.push(...not.slice(0, 8).map((r) => `${r.game}: ${why(r)}`));
       if (not.length > 8) lines.push(`and ${not.length - 8} more`);
@@ -847,18 +849,18 @@ const DO = {
     const title = not.length ? (list.length === 1 ? "This text is not clean. Approve it anyway?" : `${not.length} of ${list.length} texts are not clean. Approve all anyway?`) : `Approve ${plural(list.length, "text", "texts")}?`;
     // One clean text: one click, and Undo is right there.
     if ((not.length || list.length > 1) && !(await ask(title, lines, not.length ? "Approve anyway" : "Approve"))) return;
-    await send("approve", list, { anyway: not.length > 0 }, "sent to Game Approval");
+    await send("approve", list, { anyway: not.length > 0 }, PUBLISHES ? "published" : "sent to Game Approval");
   },
   async undo(list) {
     list = list.filter(can.undo);
-    if (list.length > 1 && !(await ask(`Undo ${list.length} approvals?`, ["Each game gets back the text, meta and tags it had before."], "Undo", ""))) return;
-    await send("undo", list, {}, "back as before Approve");
+    if (list.length > 1 && !(await ask(`Undo ${list.length} approvals?`, [`Each game ${PUBLISHES ? "goes off the site and " : ""}gets back the text, meta and tags it had before.`], "Undo", ""))) return;
+    await send("undo", list, {}, PUBLISHES ? "off the site, back as before Approve" : "back as before Approve");
   },
   async delete(list) {
     list = list.filter(can.delete);
     const sent = list.filter((r) => r.status === "sent").length;
     const lines = [names(list), "Only the text here is deleted. The games stay, and can be picked again."];
-    if (sent) lines.push(`${sent === list.length ? "It was" : `${sent} were`} sent to Game Approval already: that stays as it is, but can no longer be undone.`);
+    if (sent) lines.push(`${sent === list.length ? "It was" : `${sent} were`} ${PUBLISHES ? "published" : "sent to Game Approval"} already: that stays as it is, but can no longer be undone.`);
     if (!(await ask(`Delete ${plural(list.length, "text", "texts")}?`, lines, "Delete", "del"))) return;
     await send("delete", list, {}, "text deleted");
   },

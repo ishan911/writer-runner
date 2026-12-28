@@ -6,7 +6,7 @@
 <title>Content writer</title>
 <link rel="stylesheet" href="/app.css?v={{version}}">
 </head>
-<body class="{{lacks}}" data-site="{{site}}" data-connected="{{connected}}" data-game="{{game}}" data-draft="{{draft}}" data-login="{{login}}">
+<body class="{{lacks}}" data-site="{{site}}" data-connected="{{connected}}" data-publish="{{publish}}" data-game="{{game}}" data-draft="{{draft}}" data-login="{{login}}">
 <div class="wrap">
   <!-- Back and forth between the writer and the admin (Danny, 2026-12-22): a bar
        of its own, not a small button by the site name, which he did not see. -->
@@ -87,7 +87,7 @@
       <button class="tab" data-f="clean">Clean <b></b></button>
       <button class="tab" data-f="flag">Flagged as AI <b></b></button>
       <button class="tab" data-f="fail">Could not finish <b></b></button>
-      <button class="tab" data-f="sent">Sent to game approval <b></b></button>
+      <button class="tab" data-f="sent">{{sent}} <b></b></button>
       <span class="spacer"></span>
       <button class="btn deeper" id="deepLow" hidden></button>
       <button class="btn" id="selClean">Select all clean</button>

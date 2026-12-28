@@ -234,6 +234,8 @@ async fn home(State(app): State<Arc<App>>, Extension(user): Extension<User>, Que
             .replace("{{nav}}", &nav)
             .replace("{{lacks}}", &lacks.join(" "))
             .replace("{{connected}}", if site.cfg.is_connected() { "1" } else { "" })
+            .replace("{{publish}}", if site.cfg.publishes() { "1" } else { "" })
+            .replace("{{sent}}", if site.cfg.publishes() { "Published" } else { "Sent to game approval" })
             .replace("{{version}}", env!("CARGO_PKG_VERSION"))
             .replace("{{login}}", &attr(&app.login_url))
             .replace("{{game}}", &attr(&link("game")))
