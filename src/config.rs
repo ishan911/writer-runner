@@ -5,6 +5,10 @@
 //! Laravel's: this program never reads `.env`. Kept as JSON with typed
 //! accessors, rather than one struct for every key, so a key Laravel adds does
 //! not need a release here until something uses it.
+//!
+//! A connected site (bsfg spec/writer-runner.md, "Connecting a site") writes a
+//! file with only what is its own; `Config::connected` lays it over the home
+//! site's.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
@@ -16,15 +20,102 @@ pub struct Config {
     pub path: PathBuf,
 }
 
+/// What a connected site never gets from the home site: where its data is, who
+/// may call it, and its pages. One left out is an error, or a site would read
+/// and write the other's games.
+const OWN: [&str; 5] = ["app", "database", "redis", "media", "page"];
+const OWN_RUNNER: [&str; 5] = ["secret", "url", "listen", "api_basic_auth", "sites"];
+
+/// A shorter secret is a placeholder or a typo, and whoever guesses it is an admin.
+pub const MIN_SECRET: usize = 32;
+
+fn read(path: &Path, how: &str) -> Result<Value> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {} ({how})", path.display()))?;
+    let raw: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    if raw.get("version").and_then(Value::as_i64) != Some(1) {
+        bail!("{} is not a version 1 writer-runner config", path.display());
+    }
+    Ok(raw)
+}
+
+/// `over` on top of `base`; objects are merged, anything else replaced.
+fn merge(base: &mut Value, over: Value) {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => o.into_iter().for_each(|(k, v)| merge(b.entry(k).or_insert(Value::Null), v)),
+        (b, o) => *b = o,
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {} (run php artisan description-writer:export-config)", path.display()))?;
-        let raw: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        if raw.get("version").and_then(Value::as_i64) != Some(1) {
-            bail!("{} is not a version 1 writer-runner config", path.display());
+        Ok(Self { raw: read(path, "run php artisan description-writer:export-config")?, path: path.to_path_buf() })
+    }
+
+    /// A connected site's config: its own file, and for the rest (AI settings,
+    /// reply formats, keys) the home site's.
+    pub fn connected(path: &Path, home: &Config) -> Result<Self> {
+        Self::beside(read(path, "the site's own export writes it")?, path, home)
+    }
+
+    pub fn beside(own: Value, path: &Path, home: &Config) -> Result<Self> {
+        let mut raw = home.raw.clone();
+        let top = raw.as_object_mut().context("the home config is not an object")?;
+        OWN.iter().for_each(|k| drop(top.remove(*k)));
+        if let Some(runner) = raw["description_writer"]["runner"].as_object_mut() {
+            OWN_RUNNER.iter().for_each(|k| drop(runner.remove(*k)));
         }
-        Ok(Self { raw, path: path.to_path_buf() })
+        // Its prompts are in its own database. Without one it does not write,
+        // rather than write another site's way.
+        if let Some(files) = raw["prompts"]["files"].as_object_mut() {
+            files.retain(|k, _| k == "meta-from-text");
+        }
+        merge(&mut raw, own);
+        raw["connected"] = true.into();
+        let cfg = Self { raw, path: path.to_path_buf() };
+        for key in ["app.url", "database.host", "database.database", "database.username", "redis.host"] {
+            anyhow::ensure!(cfg.str(key).is_some(), "{} has no {key}", path.display());
+        }
+        // Redis' own default is 0, which is a site's: the commands would mix.
+        anyhow::ensure!(as_int(cfg.get("redis.database")).is_some(), "{} has no redis.database", path.display());
+        anyhow::ensure!(cfg.str("redis.url").is_none(), "{} has a redis.url: give host, port and database instead", path.display());
+        let secret = cfg.str("description_writer.runner.secret").unwrap_or("");
+        anyhow::ensure!(secret.len() >= MIN_SECRET, "{} has no secret of {MIN_SECRET} characters or more", path.display());
+        Ok(cfg)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.get("connected") == &Value::Bool(true)
+    }
+
+    /// The files of the sites this one is home to (WRITER_RUNNER_SITES).
+    pub fn sites(&self) -> Vec<PathBuf> {
+        self.get("description_writer.runner.sites").as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+    }
+
+    /// The site's name, as Laravel's `SiteList::normalise` makes it of its address.
+    pub fn host(&self) -> String {
+        let url = self.str("app.url").unwrap_or("").to_lowercase();
+        let host = url.split("://").last().unwrap_or("");
+        host.strip_prefix("www.").unwrap_or(host).split('/').next().unwrap_or("").to_string()
+    }
+
+    /// Where its commands come in. Two sites with one queue would take each other's.
+    pub fn queue(&self) -> String {
+        format!("{} {}", self.redis_url().rsplit('@').next().unwrap_or(""), self.runner_key("commands"))
+    }
+
+    /// Where a media file on this disk starts, "" when that is not known. A site
+    /// names one disk (`media.disk`, `media.url`) or several (`media.disks`).
+    pub fn media_base(&self, disk: &str) -> &str {
+        match self.get("media.disks")[disk].as_str() {
+            Some(url) => url,
+            None if self.str("media.disk") == Some(disk) => self.str("media.url").unwrap_or(""),
+            None => "",
+        }
+    }
+
+    pub fn media_bases(&self) -> Vec<&str> {
+        self.get("media.disks").as_object().into_iter().flat_map(|m| m.values()).filter_map(Value::as_str).chain(self.str("media.url")).collect()
     }
 
     /// A value by dotted path, e.g. `description_writer.openai.timeout`.

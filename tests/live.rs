@@ -14,6 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use writer_runner::config::Config;
 use writer_runner::db::Pool;
 use writer_runner::web::laravel::Laravel;
+use writer_runner::web::sites::{Site, Sites};
 use writer_runner::web::{App, auth, router};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -58,7 +59,7 @@ async fn site(name: &str, laravel: &str) -> Option<(axum::Router, Pool)> {
         path: "test".into(),
     });
     let laravel = Arc::new(Laravel::new(reqwest::Client::new(), &cfg));
-    Some((router(Arc::new(App::new(cfg, db.clone(), laravel).unwrap())), db))
+    Some((router(Arc::new(App::new(Arc::new(Sites::new(Site::home(cfg, db.clone(), laravel)))).unwrap())), db))
 }
 
 fn cookie() -> String {
@@ -69,7 +70,7 @@ fn cookie() -> String {
 #[tokio::test]
 async fn the_page_hears_of_rows_as_they_change() {
     let Some((app, db)) = site("wr_live", "http://127.0.0.1:1").await else { return };
-    let res = app.oneshot(Request::get("/api/live").header("cookie", cookie()).body(Body::empty()).unwrap()).await.unwrap();
+    let res = app.oneshot(Request::get("/api/live?site=127.0.0.1:1").header("cookie", cookie()).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let mut events = res.into_body().into_data_stream();
     let mut next = async || -> Value {
@@ -125,7 +126,7 @@ async fn generate_opens_a_batch_and_starts_all_of_it() {
     start().respond_with(ResponseTemplate::new(200).set_body_json(json!({"remaining": 10}))).up_to_n_times(1).mount(&laravel).await;
     start().respond_with(ResponseTemplate::new(200).set_body_json(json!({"remaining": 0}))).mount(&laravel).await;
     let click = |ours: bool| {
-        let r = Request::post("/api/runs").header("cookie", cookie()).header("content-type", "application/json");
+        let r = Request::post("/api/runs").header("cookie", cookie()).header("x-writer-site", laravel.address().to_string()).header("content-type", "application/json");
         let r = if ours { r.header("x-writer-page", "1").header("sec-fetch-site", "same-origin") } else { r.header("sec-fetch-site", "same-site") };
         app.clone().oneshot(r.body(Body::from(r#"{"count":60,"confirmed":true}"#)).unwrap())
     };
@@ -155,7 +156,7 @@ async fn review_clicks_go_to_laravel_as_the_admin() {
     // A rewrite that joined a batch still has to be started.
     answer("/api/writer-page/runs/7/start", json!({"remaining": 0})).expect(1).mount(&laravel).await;
     let call = |uri: &str, body: Option<&str>| {
-        let r = Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(uri).header("cookie", cookie()).header("content-type", "application/json");
+        let r = Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(uri).header("cookie", cookie()).header("x-writer-site", laravel.address().to_string()).header("content-type", "application/json");
         app.clone().oneshot(r.header("x-writer-page", "1").body(Body::from(body.unwrap_or("").to_string())).unwrap())
     };
 
@@ -201,7 +202,7 @@ async fn a_regeneration_keeps_the_list_it_was_in() {
     ] {
         sqlx::query(sql).execute(&db).await.unwrap();
     }
-    let res = app.oneshot(Request::get("/api/live").header("cookie", cookie()).body(Body::empty()).unwrap()).await.unwrap();
+    let res = app.oneshot(Request::get("/api/live?site=127.0.0.1:1").header("cookie", cookie()).body(Body::empty()).unwrap()).await.unwrap();
     let mut events = res.into_body().into_data_stream();
     let bytes = tokio::time::timeout(Duration::from_secs(12), events.next()).await.expect("an event").unwrap().unwrap();
     let first: Value = serde_json::from_str(std::str::from_utf8(&bytes).unwrap().trim().strip_prefix("data: ").unwrap()).unwrap();

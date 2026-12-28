@@ -6,15 +6,13 @@
 <title>Content writer</title>
 <link rel="stylesheet" href="/app.css?v={{version}}">
 </head>
-<body data-admin="{{admin}}" data-login="{{login}}">
+<body class="{{lacks}}" data-site="{{site}}" data-connected="{{connected}}" data-game="{{game}}" data-draft="{{draft}}" data-login="{{login}}">
 <div class="wrap">
   <!-- Back and forth between the writer and the admin (Danny, 2026-12-22): a bar
        of its own, not a small button by the site name, which he did not see. -->
   <nav class="topnav" aria-label="Admin pages">
-    <a class="here" href="/" aria-current="page">Content writer</a>
-    <a href="{{admin}}/game-approval">Game approval &rarr;</a>
-    <a href="{{admin}}/description-writer-settings">Writer settings</a>
-    <a href="{{admin}}">Admin</a>
+    <a class="here" href="" aria-current="page">Content writer</a>
+    {{nav}}
   </nav>
   <header>
     <div><h1>Content writer</h1><p class="sub" id="sub">Loading…</p></div>
@@ -27,7 +25,7 @@
     <span id="addRow" hidden><input type="text" id="siteNew" placeholder="example.com" aria-label="New site address" autocomplete="off"><button class="btn sm go" id="siteAdd">Add site</button><button class="btn sm" id="siteCancel">Cancel</button></span>
     <span class="dim" id="siteNote" role="status"></span>
   </div>
-  <div class="seg" role="tablist" aria-label="What to write"><button role="tab" id="segGame" aria-selected="true" class="on">Game descriptions</button><button role="tab" id="segTag" aria-selected="false">Tag footer text</button></div>
+  <div class="seg what" role="tablist" aria-label="What to write"><button role="tab" id="segGame" aria-selected="true" class="on">Game descriptions</button><button role="tab" id="segTag" aria-selected="false">Tag footer text</button></div>
 
   <!-- Phrasly's settings, as on its own site; saved to Writer settings (one set
        for game texts and tag footer texts alike). -->
@@ -49,6 +47,7 @@
   </details>
 
   <div id="viewGame">
+    <p class="copied" id="copied" role="status" hidden></p>
     <details class="prompt" data-key="main"><summary><b>Main prompt</b> <span class="dim ver"></span></summary>
       <div class="ph"><p class="dim">How to write the text. Used from the next text on.</p><button class="btn sm bold" title="Bold the selected words (Ctrl+B)" aria-label="Bold" disabled><b>B</b></button><button class="btn sm save" disabled>Save Prompt</button><button class="btn sm reset" disabled>Reset</button></div>
       <div class="rich" contenteditable="false" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Main prompt"></div><span class="dim wc"></span></details>

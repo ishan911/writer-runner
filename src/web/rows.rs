@@ -173,10 +173,10 @@ pub struct Chip {
 }
 
 /// `<media url>/<id>/<file>`, or its `thumb` conversion, which the media
-/// library always makes a JPG. None on another disk: its address is not ours
-/// to guess.
-pub fn media_url(base: &str, disk: &str, id: i64, disk_of: &str, file: &str, thumb: bool) -> Option<String> {
-    if base.is_empty() || disk != disk_of {
+/// library always makes a JPG. None on an unknown disk (no `base`): its address
+/// is not ours to guess.
+pub fn media_url(base: &str, id: i64, file: &str, thumb: bool) -> Option<String> {
+    if base.is_empty() {
         return None;
     }
     let enc = |s: &str| {
@@ -220,7 +220,6 @@ pub async fn mark(db: &Pool) -> Result<Option<String>> {
 }
 
 pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<Vec<Row>> {
-    let (base, disk) = (cfg.str("media.url").unwrap_or(""), cfg.str("media.disk").unwrap_or(""));
 
     let mut on_game: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
     for r in sqlx::query(
@@ -250,7 +249,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
         } else if !covers.contains_key(&game) {
             let thumb = matches!(r.try_get::<String, _>("thumb")?.as_str(), "1" | "true");
             let (id, on, file) = (int_col(&r, "id")?.unwrap_or(0), r.try_get::<String, _>("disk")?, r.try_get::<String, _>("file_name")?);
-            if let (Some(small), Some(full)) = (media_url(base, disk, id, &on, &file, thumb), media_url(base, disk, id, &on, &file, false)) {
+            if let (Some(small), Some(full)) = (media_url(cfg.media_base(&on), id, &file, thumb), media_url(cfg.media_base(&on), id, &file, false)) {
                 covers.insert(game, (small, full));
             }
         }
@@ -475,7 +474,6 @@ pub struct Shot {
 
 /// A draft's screenshots, in the game page's order.
 pub async fn screenshots(db: &Pool, cfg: &crate::config::Config, id: i64) -> Result<Vec<Shot>> {
-    let (base, disk) = (cfg.str("media.url").unwrap_or(""), cfg.str("media.disk").unwrap_or(""));
     let mut out = vec![];
     for r in sqlx::query(
         "SELECT m.id, m.disk, m.file_name, COALESCE(JSON_VALUE(m.generated_conversions, '$.thumb'), '') AS thumb
@@ -489,7 +487,7 @@ pub async fn screenshots(db: &Pool, cfg: &crate::config::Config, id: i64) -> Res
     {
         let (mid, on, file) = (int_col(&r, "id")?.unwrap_or(0), r.try_get::<String, _>("disk")?, r.try_get::<String, _>("file_name")?);
         let thumb = matches!(r.try_get::<String, _>("thumb")?.as_str(), "1" | "true");
-        if let (Some(thumb), Some(full)) = (media_url(base, disk, mid, &on, &file, thumb), media_url(base, disk, mid, &on, &file, false)) {
+        if let (Some(thumb), Some(full)) = (media_url(cfg.media_base(&on), mid, &file, thumb), media_url(cfg.media_base(&on), mid, &file, false)) {
             out.push(Shot { thumb, full });
         }
     }

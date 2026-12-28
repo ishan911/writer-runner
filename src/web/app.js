@@ -11,9 +11,13 @@ const open = new Set(); // rows whose tags are unfolded
 const dirty = new Set(); // prompts typed in and not saved
 let cache = new Map(); // "text:1" / "screenshots:1" → a promise; emptied on refresh
 
+// The site this page is for. Every request names it (for_site, mod.rs), so a tab
+// left open on one site never changes another.
+const SITE = { "X-Writer-Site": document.body.dataset.site };
+
 async function api(path, body) {
-  // The header is what tells the server this page is asking (own_page, mod.rs).
-  const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Writer-Page": "1" }, body: JSON.stringify(body) });
+  // X-Writer-Page tells the server this page is asking (own_page, mod.rs).
+  const res = await fetch(path, body === undefined ? { headers: SITE } : { method: "POST", headers: { "Content-Type": "application/json", "X-Writer-Page": "1", ...SITE }, body: JSON.stringify(body) });
   if (res.status === 401) {
     toast("You have been logged out. Opening the admin…", "warn");
     setTimeout(() => (location.href = document.body.dataset.login), 1200);
@@ -376,15 +380,17 @@ addEventListener("scroll", (e) => {
 // ---- View ------------------------------------------------------------------
 
 async function openView(r) {
-  const admin = document.body.dataset.admin;
-  const edit = r.status === "sent" ? [`${admin}/games/${r.game_id}/edit`, "Open the game"] : [`${admin}/content-writer?games%5B0%5D=${r.game_id}`, "Edit in Content Writer"];
+  // A connected site has no Content Writer of its own: its game's form instead.
+  const { game, draft } = document.body.dataset;
+  const [to, label] = r.status !== "sent" && draft ? [draft, "Edit in Content Writer"] : [game, "Open the game"];
+  const edit = [to.replace("{id}", r.game_id), label];
   const draw = (d) => {
     view.innerHTML = `<div class="head"><h2>${esc(r.game)}</h2>${d ? linkCount(d) : ""}</div><p class="dim">${r.words} words &middot; ${esc(r.label)}</p>
       <div id="vt" style="margin-top:14px"></div>
       ${d ? `<h4>Meta title</h4><p>${esc(d.draft.meta_title || "none")}</p><h4>Meta description</h4><p>${esc(d.draft.meta_description || "none")}</p>` : ""}
       ${d && d.draft.error ? `<h4>What went wrong</h4><p>${esc(d.draft.error)}</p>` : ""}
       <h4>Tags</h4>${chips(r)}
-      <div class="foot"><a class="btn" href="${esc(edit[0])}" target="_blank" rel="noopener">${edit[1]}</a><button class="btn" data-close>Close</button></div>`;
+      <div class="foot">${edit[0] ? `<a class="btn" href="${esc(edit[0])}" target="_blank" rel="noopener">${edit[1]}</a>` : ""}<button class="btn" data-close>Close</button></div>`;
     if (d) $("vt").append(textNodes(d));
     else $("vt").textContent = "Loading…";
   };
@@ -485,7 +491,7 @@ let source = null;
 const since = new Map(); // row → [stage, when this page first saw it there]
 
 function live() {
-  source = new EventSource("/api/live");
+  source = new EventSource("/api/live?site=" + encodeURIComponent(document.body.dataset.site));
   source.onmessage = (e) => {
     const d = JSON.parse(e.data);
     if (d.rows.length || d.gone.length) {
@@ -613,6 +619,7 @@ function syncGenerate() {
     : !take ? `No games waiting${withShots}`
     : short ? `Only ${plural(take, "game is", "games are")} waiting${withShots} · about ${money(take)}`
     : `About ${money(take)}` + (n ? (few ? `, ${few} under ${min} screenshots` : ", only the ones ticked") : min > 0 ? `, minimum ${min} screenshots` : "");
+  if (copied.size && !info.problem && !writing && take) $("genNote").textContent += " · prompts still copied";
   $("genGo").disabled = !!info.problem || writing || !take || sending;
 }
 
@@ -961,15 +968,30 @@ function htmlToMd(root) {
   }).join("\n")).join("").replace(/\u00a0/g, " ");
 }
 
+// Prompts that came with a new site, not yet its own: the same words on two sites
+// about the same games make two pages that say the same.
+const copied = new Map(); // key → the site it came from
+function drawCopied() {
+  const el = $("copied"), from = [...new Set(copied.values())].join(", ");
+  el.hidden = !copied.size;
+  el.textContent = copied.size ? `These prompts were copied from ${from}. Change them for ${document.body.dataset.site}: ${[...copied.keys()].map((k) => $("viewGame").querySelector(`.prompt[data-key="${k}"] b`)?.textContent || k).join(", ")}.` : "";
+  syncGenerate();
+}
+const fill = {}; // key → puts a prompt from the server into its box
+
 for (const box of document.querySelectorAll(".prompt")) {
   const { key } = box.dataset, ed = box.querySelector(".rich"), save = box.querySelector(".save"), reset = box.querySelector(".reset"), bold = box.querySelector(".bold");
   let saved = null, text = "";
+  const keep = Object.assign(document.createElement("button"), { className: "btn sm keep", textContent: "Keep as is", title: "This prompt is right for this site too", hidden: true });
+  save.after(keep);
   const sync = () => {
     const changed = saved !== null && text !== saved.text;
     save.disabled = !changed || !text.trim();
     reset.disabled = !changed;
     box.querySelector(".wc").textContent = `${(text.replace(/\*\*/g, "").match(/\S+/g) || []).length} words`;
-    box.querySelector(".ver").textContent = saved === null ? "" : (saved.version ? `v${saved.version}, saved by ${saved.saved}` : "built-in") + (changed ? " · not saved yet" : "");
+    box.querySelector(".ver").textContent = saved === null ? "" : (saved.version ? `v${saved.version}, ${saved.copied_from ? `copied from ${saved.copied_from}, not changed yet` : `saved by ${saved.saved}`}` : document.body.dataset.connected ? "none yet" : "built-in") + (changed ? " · not saved yet" : "");
+    box.querySelector(".ver").classList.toggle("iscopy", !!saved?.copied_from);
+    keep.hidden = !saved?.copied_from || changed;
     dirty[changed ? "add" : "delete"](key);
   };
   const paint = (t) => {
@@ -981,14 +1003,19 @@ for (const box of document.querySelectorAll(".prompt")) {
     paint(p.text.replace(/\r\n?/g, "\n"));
     saved = { ...p, text: htmlToMd(ed) };
     text = saved.text;
+    ed.contentEditable = "true";
+    bold.disabled = false;
+    if (saved.copied_from) copied.set(key, saved.copied_from);
+    else copied.delete(key);
+    drawCopied();
     sync();
   };
+  fill[key] = put;
   box.addEventListener("toggle", async () => {
     if (!box.open || saved) return;
     try {
-      put((await api("/api/prompts"))[key]);
-      ed.contentEditable = "true";
-      bold.disabled = false;
+      const p = (await api("/api/prompts"))[key];
+      if (!saved) put(p); // read meanwhile, and maybe typed in
     } catch (e) {
       toast(e.message, "bad");
       box.open = false;
@@ -1017,8 +1044,8 @@ for (const box of document.querySelectorAll(".prompt")) {
   // mousedown, not click: a click would take the selection away first.
   bold.addEventListener("mousedown", (e) => { e.preventDefault(); toBold(); });
   reset.addEventListener("click", () => put(saved));
-  save.addEventListener("click", async () => {
-    save.disabled = true;
+  const store = async () => {
+    save.disabled = keep.disabled = true;
     const sent = text;
     try {
       const p = await api("/api/prompts", { key, text: sent, version: saved.version });
@@ -1029,8 +1056,17 @@ for (const box of document.querySelectorAll(".prompt")) {
     } catch (e) {
       toast(e.message, "bad");
     }
+    keep.disabled = false;
     sync();
-  });
+  };
+  save.addEventListener("click", store);
+  keep.addEventListener("click", store);
+}
+// Which are copies is worth knowing before a box is opened.
+if (document.body.dataset.connected) {
+  api("/api/prompts").then((all) => {
+    for (const [key, p] of Object.entries(all)) if (fill[key] && !dirty.has(key)) fill[key](p);
+  }).catch(() => {});
 }
 addEventListener("beforeunload", (e) => dirty.size && e.preventDefault());
 

@@ -2,6 +2,7 @@
 //! tests/fixtures/writer-page-cases.json, which is the one to change first.
 
 use serde_json::{Value, json};
+use writer_runner::config::Config;
 use writer_runner::web::batch::time_left;
 use writer_runner::web::laravel;
 use writer_runner::web::rows::{self, Facts, Limits};
@@ -53,11 +54,16 @@ fn a_failed_meta_says_why() {
 
 #[test]
 fn picture_addresses_are_the_media_librarys() {
-    let url = |file: &str, thumb| rows::media_url("https://cdn.example.com/media", "bunny", 52113, "bunny", file, thumb);
+    let url = |file: &str, thumb| rows::media_url("https://cdn.example.com/media", 52113, file, thumb);
     assert_eq!(url("a-05_5.webp", true).unwrap(), "https://cdn.example.com/media/52113/conversions/a-05_5-thumb.jpg");
     assert_eq!(url("a-05_5.webp", false).unwrap(), "https://cdn.example.com/media/52113/a-05_5.webp");
     assert_eq!(url("a \"b.png", false).unwrap(), "https://cdn.example.com/media/52113/a%20%22b.png");
-    assert_eq!(rows::media_url("https://cdn.example.com/media", "bunny", 1, "public", "a.jpg", false), None);
+    let one = Config { raw: json!({"media": {"disk": "bunny", "url": "https://cdn.example.com/media"}}), path: "test".into() };
+    assert_eq!((one.media_base("bunny"), one.media_base("public")), ("https://cdn.example.com/media", ""));
+    // A site with pictures in two places.
+    let two = Config { raw: json!({"media": {"disks": {"s3": "https://old.example.com", "bunny": "https://new.example.com/dev/media"}}}), path: "test".into() };
+    assert_eq!((two.media_base("s3"), two.media_base("bunny"), two.media_base("public")), ("https://old.example.com", "https://new.example.com/dev/media", ""));
+    assert_eq!(rows::media_url("", 1, "a.jpg", false), None);
 }
 
 #[test]

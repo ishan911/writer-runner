@@ -288,8 +288,8 @@ tr.tdetail .err { color: #b91c1c; margin: 8px 0 0; }
 .topnav a { padding: 7px 14px; border-radius: 7px; font-weight: 600; font-size: 14px; color: #3f3f46; text-decoration: none; }
 .topnav a:hover { background: #f4f4f5; }
 .topnav a.here { background: #18181b; color: #fff; }
-.topnav a[href$="/game-approval"] { background: #2563eb; color: #fff; }
-.topnav a[href$="/game-approval"]:hover { background: #1d4ed8; }
+.topnav a.to-approval { background: #2563eb; color: #fff; }
+.topnav a.to-approval:hover { background: #1d4ed8; }
 
 /* Phrasly settings: Phrasly's own picker and Text settings, as on its site. */
 .phr { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; margin-bottom: 8px; }
@@ -333,3 +333,9 @@ button.pill { font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 .meta-pop .bad-n { color: #b91c1c; }
 button.pill:hover, button.pill.on { box-shadow: 0 0 0 2px #93c5fd; }
 .meta-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e4e4e7; font-size: 12px; }
+
+/* What a connected site does not have. With one tab left there is nothing to choose. */
+.no-tags .seg.what, .no-vote .f95 { display: none; }
+/* Prompts that came from another site. */
+.copied { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #fcd34d; border-radius: 10px; background: #fffbeb; color: #92400e; font-weight: 600; }
+.prompt .iscopy { color: #b45309; font-weight: 600; }

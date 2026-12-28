@@ -6,6 +6,7 @@
 //! Writer's drawer, the Writer queue and Danny read it, and some of it is
 //! matched on (spec/description-writer.md).
 
+pub mod meta_again;
 pub mod tag_text;
 pub mod tags;
 
@@ -47,15 +48,15 @@ pub struct Ctx {
 /// Phrasly instead of tripping its rate limit.
 pub struct Caps {
     pub stages: Arc<Semaphore>,
-    pub openai: Semaphore,
+    pub openai: Arc<Semaphore>,
     /// Web searches, stage 0's and "Research deeper"'s, within openai's. Far
     /// fewer: each uses some 350,000 of the tokens allowed per minute, as every
     /// search in it sends all of it again (measured 2026-12-21).
     pub research: Arc<Semaphore>,
     /// "Research deeper", within openai's.
-    pub tags: Semaphore,
-    pub phrasly: Semaphore,
-    pub detector: Semaphore,
+    pub tags: Arc<Semaphore>,
+    pub phrasly: Arc<Semaphore>,
+    pub detector: Arc<Semaphore>,
 }
 
 impl Caps {
@@ -63,12 +64,30 @@ impl Caps {
         let cap = |k: &str, d: i64| cfg.int(&format!("description_writer.runner.caps.{k}"), d).max(1) as usize;
         Self {
             stages: Arc::new(Semaphore::new(cap("stages", 50))),
-            openai: Semaphore::new(cap("openai", 50)),
+            openai: Arc::new(Semaphore::new(cap("openai", 50))),
             research: Arc::new(Semaphore::new(cap("research", 8))),
-            tags: Semaphore::new(cap("tags", 8)),
-            phrasly: Semaphore::new(cap("phrasly", 10)),
-            detector: Semaphore::new(cap("detector", 10)),
+            tags: Arc::new(Semaphore::new(cap("tags", 8))),
+            phrasly: Arc::new(Semaphore::new(cap("phrasly", 10))),
+            detector: Arc::new(Semaphore::new(cap("detector", 10))),
         }
+    }
+
+    /// A connected site's: its own number of drafts, and the same places at each
+    /// provider it uses with the home site's key. A rate limit is per key, so
+    /// two sites with 20 each would send 40.
+    pub fn beside(cfg: &Config, home: &Caps, home_cfg: &Config) -> Self {
+        let same = |k: &str| cfg.get(k) == home_cfg.get(k);
+        let mut caps = Self::from_config(cfg);
+        if same("description_writer.openai.key") {
+            (caps.openai, caps.research, caps.tags) = (home.openai.clone(), home.research.clone(), home.tags.clone());
+        }
+        if same("description_writer.humanizer.phrasly.key") {
+            caps.phrasly = home.phrasly.clone();
+        }
+        if same("ai_detection.driver") && same("ai_detection.drivers") {
+            caps.detector = home.detector.clone();
+        }
+        caps
     }
 }
 
@@ -115,6 +134,18 @@ fn lost(e: &anyhow::Error) -> bool {
 
 fn service(msg: &str) -> StageError {
     StageError::Failed("ServiceException", msg.to_string())
+}
+
+/// A connected site never writes with the home site's words, so it needs its own.
+/// It checks that itself before a batch; this is for a prompt that went missing since.
+fn no_prompt(ctx: &Ctx, s: &Settings, stage: i64) -> bool {
+    let needs: &[&str] = match stage {
+        0 => &["research"],
+        1 => &["main", "meta_title"],
+        3 => &["final", "rating"],
+        _ => &[],
+    };
+    ctx.cfg.is_connected() && needs.iter().any(|k| php::trim(&s.prompt(k)).is_empty())
 }
 
 /// The live buffer of one stage, written by a task of its own so a stream's
@@ -270,6 +301,7 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
     let usage = StageUsage::default();
     let started = Instant::now();
     let result = match stage {
+        _ if no_prompt(ctx, &settings, stage) => Err(service("This site has no prompt of its own for this step. Save one on the writer page.")),
         0 => research(ctx, &settings, &draft, &live, &usage).await,
         1 => write(ctx, &settings, &draft, &live, &usage).await,
         2 => humanize(ctx, &settings, &draft, &live, &usage, fresh).await,
@@ -290,7 +322,7 @@ async fn run_one(ctx: &Ctx, draft_id: i64, stage: i64, fresh: bool, run_id: Opti
         Ok(Outcome::End(status)) => {
             // Laravel has the keyword list and the matcher. A suggestion only:
             // the text is finished and paid for whatever comes of it.
-            if let Err(e) = ctx.laravel.post(0, &format!("/api/writer-page/drafts/{draft_id}/word-tags"), json!({})).await {
+            if let Err(e) = ctx.laravel.report(&format!("/api/writer-page/drafts/{draft_id}/word-tags"), json!({})).await {
                 tracing::warn!(draft = draft_id, error = %format!("{e:#}"), "no tags from words");
             }
             (None, Some((status, None)))

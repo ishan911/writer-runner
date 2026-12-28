@@ -73,6 +73,11 @@ impl Settings {
         }
     }
 
+    /// `Prompts::file($name)`: a text of the code's own.
+    pub fn file(&self, name: &str) -> &str {
+        self.files.get(name).and_then(Value::as_str).unwrap_or("")
+    }
+
     /// `Prompts::version($key)`: 0 is the built-in file.
     pub fn prompt_version(&self, key: &str) -> i64 {
         as_int(&self.get(&self.pointer_key.clone())[key]).unwrap_or(0)

@@ -4,14 +4,18 @@
 //! Every route sits behind the login except `/auth`, which is the login:
 //! `router()` wraps the rest in one layer, so a route added later cannot be
 //! left open by forgetting a check.
+//!
+//! Every `/api` route is for one site, which the request names (`for_site`).
+//! None is guessed: a click meant for one site must never land on another.
 
 pub mod auth;
 pub mod batch;
 pub mod laravel;
 pub mod rows;
+pub mod sites;
 
-use crate::config::Config;
-use crate::db::Pool;
+use crate::config::MIN_SECRET;
+use crate::pipeline::meta_again;
 use anyhow::Context;
 use auth::User;
 use axum::extract::{Path, Query, Request, State};
@@ -26,46 +30,32 @@ use html_escape::encode_text as text;
 use futures::Stream;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sites::{Site, Sites};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Shorter is a placeholder or a typo, and whoever guesses it is an admin.
-const MIN_SECRET: usize = 32;
-
 pub struct App {
     secret: String,
     /// The Filament page that signs a new link.
     login_url: String,
-    /// default-src 'none' plus this page's own files and the CDN's pictures.
-    csp: HeaderValue,
-    cfg: Arc<Config>,
-    db: Pool,
-    laravel: Arc<laravel::Laravel>,
+    sites: Arc<Sites>,
     used: auth::UsedLinks,
 }
 
 impl App {
     /// Err says why there is no page, for the log.
-    pub fn new(cfg: Arc<Config>, db: Pool, laravel: Arc<laravel::Laravel>) -> Result<Self, String> {
-        let secret = cfg.str("description_writer.runner.secret").ok_or("WRITER_RUNNER_SECRET is not set")?;
+    pub fn new(sites: Arc<Sites>) -> Result<Self, String> {
+        let secret = sites.home.cfg.str("description_writer.runner.secret").ok_or("WRITER_RUNNER_SECRET is not set")?;
         if secret.len() < MIN_SECRET {
             return Err(format!("WRITER_RUNNER_SECRET is shorter than {MIN_SECRET} characters"));
         }
-        // Only the origin: a path here would have to match every file exactly.
-        let cdn = cfg.str("media.url").and_then(|u| reqwest::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
-        let csp = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' {cdn}; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-        );
         Ok(Self {
-            csp: HeaderValue::from_str(&csp).map_err(|_| "media.url is not a URL")?,
-            laravel,
             secret: secret.to_string(),
-            login_url: format!("{}/filament-admin/writer-runs", cfg.str("app.url").unwrap_or("").trim_end_matches('/')),
+            login_url: format!("{}/filament-admin/writer-runs", sites.home.url()),
             used: auth::UsedLinks::default(),
-            db,
-            cfg,
+            sites,
         })
     }
 }
@@ -82,12 +72,7 @@ pub async fn serve(app: App, addr: &str) -> anyhow::Result<()> {
 }
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
-        .route("/", get(home))
-        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
-        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
-        .route("/tags.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("tags.js")) }))
-        .route("/phrasly.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("phrasly.js")) }))
+    let api = Router::new()
         .route("/api/rows", get(list))
         .route("/api/live", get(live))
         .route("/api/start", get(start))
@@ -108,6 +93,14 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/tags/{id}/{action}", post(tag_one))
         .route("/api/drafts/{id}/text", get(draft_text))
         .route("/api/drafts/{id}/screenshots", get(draft_screenshots))
+        .route_layer(middleware::from_fn_with_state(app.clone(), for_site));
+    Router::new()
+        .route("/", get(home))
+        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("app.css")) }))
+        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("app.js")) }))
+        .route("/tags.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("tags.js")) }))
+        .route("/phrasly.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("phrasly.js")) }))
+        .merge(api)
         .fallback(|| async { (StatusCode::NOT_FOUND, message("Not found", "There is no such page.", None)) })
         .layer(middleware::from_fn(own_page))
         .layer(middleware::from_fn_with_state(app.clone(), signed_in))
@@ -132,7 +125,7 @@ async fn private(State(app): State<Arc<App>>, mut res: Response) -> Response {
     ] {
         h.insert(k, HeaderValue::from_static(v));
     }
-    h.insert(header::CONTENT_SECURITY_POLICY, app.csp.clone());
+    h.insert(header::CONTENT_SECURITY_POLICY, app.sites.csp());
     h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     res
 }
@@ -168,6 +161,26 @@ async fn own_page(req: Request, next: Next) -> Response {
     (StatusCode::FORBIDDEN, Json(json!({"error": "Only the writer page can do this."}))).into_response()
 }
 
+/// The site a request is for: a header, or for the event stream, which cannot
+/// send one, `?site=`.
+async fn for_site(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+    let named = req.headers().get("x-writer-site").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let named = named.or_else(|| {
+        let asked = Query::<HashMap<String, String>>::try_from_uri(req.uri()).ok()?;
+        (req.uri().path() == "/api/live").then(|| asked.get("site").cloned()).flatten()
+    });
+    let (status, why) = match named.as_deref().map(|n| app.sites.find(n)) {
+        Some(Some(site)) => {
+            req.extensions_mut().insert(site);
+            return next.run(req).await;
+        }
+        Some(None) => (StatusCode::NOT_FOUND, "This site is not connected right now. Try again in a minute, or pick another."),
+        // A page from before there were several.
+        None => (StatusCode::BAD_REQUEST, "Reload this page: it is out of date."),
+    };
+    (status, Json(json!({"error": why}))).into_response()
+}
+
 #[derive(Deserialize)]
 struct Link {
     #[serde(default)]
@@ -193,16 +206,42 @@ async fn login(State(app): State<Arc<App>>, Query(link): Query<Link>) -> Respons
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
 }
 
-async fn home(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Html<String> {
-    let site = app.cfg.str("app.url").unwrap_or("").trim_end_matches('/');
+#[derive(Deserialize)]
+struct Pick {
+    site: Option<String>,
+}
+
+async fn home(State(app): State<Arc<App>>, Extension(user): Extension<User>, Query(pick): Query<Pick>) -> Response {
+    let site = match pick.site {
+        None => app.sites.home.clone(),
+        Some(name) => match app.sites.find(&name) {
+            Some(site) => site,
+            None => {
+                let body = format!("<h1>Not connected</h1><p>{} cannot be written for right now.</p><p><a href=\"/\">Open {}</a></p>", text(&name), text(&app.sites.home.name));
+                return (StatusCode::NOT_FOUND, page("Not connected", &body)).into_response();
+            }
+        },
+    };
+    let link = |name: &str| site.link(name).unwrap_or_default();
+    let nav: String = [("approval", "Game approval &rarr;"), ("settings", "Writer settings"), ("admin", "Admin")]
+        .iter()
+        .filter_map(|(name, label)| Some(format!("<a class=\"to-{name}\" href=\"{}\">{label}</a>", attr(&site.link(name)?))))
+        .collect();
+    let lacks: Vec<&str> = [("tags", "no-tags"), ("vote", "no-vote")].iter().filter(|(f, _)| !site.has(f)).map(|(_, class)| *class).collect();
     Html(
         include_str!("app.html")
-            .replace("{{user}}", &text(&user.name))
-            .replace("{{site}}", &text(site.split("://").last().unwrap_or(site)))
-            .replace("{{admin}}", &attr(&format!("{site}/filament-admin")))
+            // The names people chose go in last: nothing in them is a {{place}} to fill.
+            .replace("{{nav}}", &nav)
+            .replace("{{lacks}}", &lacks.join(" "))
+            .replace("{{connected}}", if site.cfg.is_connected() { "1" } else { "" })
+            .replace("{{version}}", env!("CARGO_PKG_VERSION"))
             .replace("{{login}}", &attr(&app.login_url))
-            .replace("{{version}}", env!("CARGO_PKG_VERSION")),
+            .replace("{{game}}", &attr(&link("game")))
+            .replace("{{draft}}", &attr(&link("draft")))
+            .replace("{{site}}", &attr(&site.name))
+            .replace("{{user}}", &text(&user.name)),
     )
+    .into_response()
 }
 
 /// A read that failed: the reason goes to the log, not to the browser.
@@ -226,9 +265,9 @@ impl IntoResponse for Failed {
 
 /// Every row at once, without the texts: the page filters, sorts and counts
 /// in the browser, so its counts are over all of them.
-async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, Failed> {
-    let limits = rows::Limits::read(&app.db, &app.cfg).await?;
-    let rows = rows::all(&app.db, &app.cfg, &limits).await?;
+async fn list(Extension(site): Extension<Arc<Site>>) -> Result<Json<Value>, Failed> {
+    let limits = rows::Limits::read(&site.db, &site.cfg).await?;
+    let rows = rows::all(&site.db, &site.cfg, &limits).await?;
     Ok(Json(json!({
         "rows": rows,
         "limits": {"target_ai": limits.target_ai, "min_tags": limits.min_tags, "min_words": limits.min_words, "words_ok": limits.words_ok, "meta_min": limits.meta_min, "meta_max": limits.meta_max},
@@ -237,9 +276,9 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, Failed> {
 
 /// The text, and Laravel's preview of its tag links. The text still shows when
 /// Laravel does not answer.
-async fn draft_text(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Response, Failed> {
-    let Some(words) = rows::words(&app.db, id.into()).await? else { return Ok(StatusCode::NOT_FOUND.into_response()) };
-    let preview = match app.laravel.get(user.uid, &format!("/api/writer-page/drafts/{id}/links")).await {
+async fn draft_text(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Response, Failed> {
+    let Some(words) = rows::words(&site.db, id.into()).await? else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+    let preview = match site.laravel.get(&user, &format!("/api/writer-page/drafts/{id}/links")).await {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(draft = id, error = %format!("{e:#}"), "no link preview");
@@ -249,12 +288,16 @@ async fn draft_text(State(app): State<Arc<App>>, Extension(user): Extension<User
     Ok(Json(json!({"draft": words, "html": preview["html"], "links": preview["links"]})).into_response())
 }
 
-async fn draft_screenshots(State(app): State<Arc<App>>, Path(id): Path<u32>) -> Result<Json<Vec<rows::Shot>>, Failed> {
-    Ok(Json(rows::screenshots(&app.db, &app.cfg, id.into()).await?))
+async fn draft_screenshots(Extension(site): Extension<Arc<Site>>, Path(id): Path<u32>) -> Result<Json<Vec<rows::Shot>>, Failed> {
+    Ok(Json(rows::screenshots(&site.db, &site.cfg, id.into()).await?))
 }
 
-async fn start(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/start").await?))
+/// The list of sites is the home site's, whichever is being written for.
+async fn start(State(app): State<Arc<App>>, Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    let mut start = site.laravel.get(&user, "/api/writer-page/start").await?;
+    let theirs = if site.cfg.is_connected() { site.laravel.me(&user).await?["sites"].take() } else { start["sites"].take() };
+    start["sites"] = app.sites.list(&theirs);
+    Ok(Json(start))
 }
 
 #[derive(Deserialize)]
@@ -264,8 +307,8 @@ struct Search {
     search: String,
 }
 
-async fn games(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(q): Json<Search>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.post(user.uid, "/api/writer-page/games", json!({"list": q.list, "search": q.search})).await?))
+async fn games(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(q): Json<Search>) -> Result<Json<Value>, Failed> {
+    Ok(Json(site.laravel.post(&user, "/api/writer-page/games", json!({"list": q.list, "search": q.search})).await?))
 }
 
 #[derive(Deserialize)]
@@ -278,8 +321,8 @@ struct Generate {
 }
 
 /// Paid work: Laravel checks who, how many and which, and opens the batch.
-async fn generate(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(g): Json<Generate>) -> Result<Json<Value>, Failed> {
-    paid(&app, &user, "/api/writer-page/runs", json!({"count": g.count, "games": g.games, "confirmed": g.confirmed})).await
+async fn generate(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(g): Json<Generate>) -> Result<Json<Value>, Failed> {
+    paid(&site, &user, "/api/writer-page/runs", json!({"count": g.count, "games": g.games, "confirmed": g.confirmed})).await
 }
 
 #[derive(Deserialize)]
@@ -293,42 +336,42 @@ struct Drafts {
     anyway: bool,
 }
 
-async fn regenerate(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
-    paid(&app, &user, "/api/writer-page/drafts/regenerate", json!({"drafts": d.drafts, "confirmed": d.confirmed})).await
+async fn regenerate(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    paid(&site, &user, "/api/writer-page/drafts/regenerate", json!({"drafts": d.drafts, "confirmed": d.confirmed})).await
 }
 
-async fn paid(app: &App, user: &User, path: &str, body: Value) -> Result<Json<Value>, Failed> {
-    let run = app.laravel.post(user.uid, path, body).await?;
+async fn paid(site: &Site, user: &User, path: &str, body: Value) -> Result<Json<Value>, Failed> {
+    let run = site.laravel.post(user, path, body).await?;
     let id = run["run"].as_i64().context("no run in Laravel's answer")?;
-    tracing::info!(run = id, total = %run["total"], user = user.uid, path, "batch opened");
+    tracing::info!(site = site.name, run = id, total = %run["total"], user = user.uid, path, "batch opened");
     // Not in this request: it goes on for as long as games wait for a slot. A
     // rewrite that joined a batch may be the second to fill it, which is safe:
     // Laravel starts each game once, and the first may just have finished.
-    tokio::spawn(batch::fill(app.laravel.clone(), id));
+    tokio::spawn(batch::fill(site.laravel.clone(), id));
     Ok(Json(run))
 }
 
-async fn approve(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
-    each(&app, &user, "approve", json!({"drafts": d.drafts, "anyway": d.anyway})).await
+async fn approve(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&site, &user, "approve", json!({"drafts": d.drafts, "anyway": d.anyway})).await
 }
 
-async fn undo(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
-    each(&app, &user, "undo", json!({"drafts": d.drafts})).await
+async fn undo(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&site, &user, "undo", json!({"drafts": d.drafts})).await
 }
 
-async fn delete(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
-    each(&app, &user, "delete", json!({"drafts": d.drafts})).await
+async fn delete(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&site, &user, "delete", json!({"drafts": d.drafts})).await
 }
 
 /// Paid: one search per draft, which Laravel hands to this program's queue.
-async fn deeper(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
-    each(&app, &user, "deeper", json!({"drafts": d.drafts})).await
+async fn deeper(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(d): Json<Drafts>) -> Result<Json<Value>, Failed> {
+    each(&site, &user, "deeper", json!({"drafts": d.drafts})).await
 }
 
 /// {done: [id], refused: [{id, game, why}]}, as Laravel answers it.
-async fn each(app: &App, user: &User, what: &str, body: Value) -> Result<Json<Value>, Failed> {
-    let res = app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{what}"), body).await?;
-    tracing::info!(what, user = user.uid, done = %res["done"], refused = res["refused"].as_array().map_or(0, Vec::len), "drafts");
+async fn each(site: &Site, user: &User, what: &str, body: Value) -> Result<Json<Value>, Failed> {
+    let res = site.laravel.post(user, &format!("/api/writer-page/drafts/{what}"), body).await?;
+    tracing::info!(site = site.name, what, user = user.uid, done = %res["done"], refused = res["refused"].as_array().map_or(0, Vec::len), "drafts");
     Ok(Json(res))
 }
 
@@ -338,18 +381,26 @@ struct Tag {
     accept: bool,
 }
 
-async fn tag(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>, Json(t): Json<Tag>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{id}/tag"), json!({"tag": t.tag, "accept": t.accept})).await?))
+async fn tag(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>, Json(t): Json<Tag>) -> Result<Json<Value>, Failed> {
+    Ok(Json(site.laravel.post(&user, &format!("/api/writer-page/drafts/{id}/tag"), json!({"tag": t.tag, "accept": t.accept})).await?))
 }
 
 /// "Regenerate meta" in the Meta pop-up: Laravel's RegenerateMeta, one paid
 /// call on the click (owner, 2026-12-26).
-async fn regenerate_meta(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/drafts/{id}/meta"), json!({})).await?))
+async fn regenerate_meta(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
+    if let Some(ctx) = &site.ctx {
+        // It makes no AI calls itself. In a task of its own: closing the page must
+        // not drop a call that is paid for.
+        site.laravel.may(&user).await?;
+        let ctx = ctx.clone();
+        tracing::info!(site = site.name, draft = id, user = user.uid, "meta asked");
+        return Ok(Json(tokio::spawn(async move { meta_again::run(&ctx, id.into()).await }).await.context("writing the meta")??));
+    }
+    Ok(Json(site.laravel.post(&user, &format!("/api/writer-page/drafts/{id}/meta"), json!({})).await?))
 }
 
-async fn prompts(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/prompts").await?))
+async fn prompts(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    Ok(Json(site.laravel.get(&user, "/api/writer-page/prompts").await?))
 }
 
 #[derive(Deserialize)]
@@ -359,28 +410,30 @@ struct Prompt {
     version: u32,
 }
 
-async fn save_prompt(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(p): Json<Prompt>) -> Result<Json<Value>, Failed> {
-    let saved = app.laravel.post(user.uid, "/api/writer-page/prompts", json!({"key": p.key, "text": p.text, "version": p.version})).await?;
-    tracing::info!(prompt = p.key, version = %saved["version"], user = user.uid, "prompt saved");
+async fn save_prompt(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(p): Json<Prompt>) -> Result<Json<Value>, Failed> {
+    let saved = site.laravel.post(&user, "/api/writer-page/prompts", json!({"key": p.key, "text": p.text, "version": p.version})).await?;
+    tracing::info!(site = site.name, prompt = p.key, version = %saved["version"], user = user.uid, "prompt saved");
     Ok(Json(saved))
 }
 
 /// Phrasly's settings, read and saved by Laravel (its rules and wording), so
 /// this panel and Writer settings in the admin always show the same values.
-async fn phrasly(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.get(user.uid, "/api/writer-page/phrasly").await?))
+async fn phrasly(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>) -> Result<Json<Value>, Failed> {
+    Ok(Json(site.laravel.get(&user, "/api/writer-page/phrasly").await?))
 }
 
-async fn save_phrasly(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>, Failed> {
+async fn save_phrasly(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>, Failed> {
     let keep = ["mode", "sentence_length", "cleaner_grammar", "proofread"];
     let body: Map<String, Value> = body.into_iter().filter(|(k, _)| keep.contains(&k.as_str())).collect();
-    let saved = app.laravel.post(user.uid, "/api/writer-page/phrasly", Value::Object(body)).await?;
+    let saved = site.laravel.post(&user, "/api/writer-page/phrasly", Value::Object(body)).await?;
     tracing::info!(settings = %saved["settings"], user = user.uid, "phrasly settings saved");
     Ok(Json(saved))
 }
 
 async fn add_site(State(app): State<Arc<App>>, Extension(user): Extension<User>, Json(body): Json<Value>) -> Result<Json<Value>, Failed> {
-    Ok(Json(app.laravel.post(user.uid, "/api/writer-page/sites", json!({"site": body["site"]})).await?))
+    let mut added = app.sites.home.laravel.post(&user, "/api/writer-page/sites", json!({"site": body["site"]})).await?;
+    added["sites"] = app.sites.list(&added["sites"]);
+    Ok(Json(added))
 }
 
 /// The Tag footer text tab: every change is Laravel's (bsfg
@@ -389,23 +442,23 @@ async fn add_site(State(app): State<Arc<App>>, Extension(user): Extension<User>,
 const TAG_ACTIONS: [&str; 7] = ["rows", "import", "run", "rerun", "done", "delete", "export"];
 const TAG_ROW_ACTIONS: [&str; 2] = ["regenerate", "edit"];
 
-async fn tags(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(action): Path<String>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
-    if !TAG_ACTIONS.contains(&action.as_str()) {
+async fn tags(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(action): Path<String>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
+    if !TAG_ACTIONS.contains(&action.as_str()) || !site.has("tags") {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     // An object only (axum answers 422 to anything else): the signature's nonce goes into it.
-    let res = app.laravel.post(user.uid, &format!("/api/writer-page/tags/{action}"), Value::Object(body)).await?;
+    let res = site.laravel.post(&user, &format!("/api/writer-page/tags/{action}"), Value::Object(body)).await?;
     if action != "rows" && action != "export" {
         tracing::info!(action, user = user.uid, answer = %short(&res), "tags");
     }
     Ok(Json(res).into_response())
 }
 
-async fn tag_one(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path((id, action)): Path<(u32, String)>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
-    if !TAG_ROW_ACTIONS.contains(&action.as_str()) {
+async fn tag_one(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path((id, action)): Path<(u32, String)>, Json(body): Json<Map<String, Value>>) -> Result<Response, Failed> {
+    if !TAG_ROW_ACTIONS.contains(&action.as_str()) || !site.has("tags") {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let res = app.laravel.post(user.uid, &format!("/api/writer-page/tags/{id}/{action}"), Value::Object(body)).await?;
+    let res = site.laravel.post(&user, &format!("/api/writer-page/tags/{id}/{action}"), Value::Object(body)).await?;
     if action == "regenerate" {
         tracing::info!(tag_text = id, user = user.uid, "tag regenerate asked");
     }
@@ -420,9 +473,9 @@ fn short(v: &Value) -> String {
     }
 }
 
-async fn stop(State(app): State<Arc<App>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
-    tracing::info!(run = id, user = user.uid, "stop asked");
-    Ok(Json(app.laravel.post(user.uid, &format!("/api/writer-page/runs/{id}/stop"), json!({})).await?))
+async fn stop(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
+    tracing::info!(site = site.name, run = id, user = user.uid, "stop asked");
+    Ok(Json(site.laravel.post(&user, &format!("/api/writer-page/runs/{id}/stop"), json!({})).await?))
 }
 
 /// How often an open page's changes are looked for.
@@ -434,22 +487,22 @@ const STREAM_TICKS: u32 = 900;
 /// The rows that changed and how far the batch is, pushed to the page. The
 /// first message holds every row, so nothing between the page's own load and
 /// this is missed.
-async fn live(State(app): State<Arc<App>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn live(Extension(site): Extension<Arc<Site>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     struct Seen {
-        app: Arc<App>,
+        site: Arc<Site>,
         rows: HashMap<i64, rows::Row>,
         mark: String,
         batch: Option<batch::Batch>,
         tick: u32,
     }
-    let seen = Seen { app, rows: HashMap::new(), mark: String::new(), batch: None, tick: 0 };
+    let seen = Seen { site, rows: HashMap::new(), mark: String::new(), batch: None, tick: 0 };
     let changes = futures::stream::unfold(seen, |mut s| async move {
         while s.tick < STREAM_TICKS {
             if s.tick > 0 {
                 tokio::time::sleep(TICK).await;
             }
             s.tick += 1;
-            match changes(&s.app, &mut s.rows, &mut s.mark, &mut s.batch).await {
+            match changes(&s.site, &mut s.rows, &mut s.mark, &mut s.batch).await {
                 Ok(Some(v)) => return Some((Ok(Event::default().data(v.to_string())), s)),
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %format!("{e:#}"), "live rows failed"),
@@ -461,14 +514,14 @@ async fn live(State(app): State<Arc<App>>) -> Sse<impl Stream<Item = Result<Even
     Sse::new(changes).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 
-async fn changes(app: &App, known: &mut HashMap<i64, rows::Row>, mark: &mut String, last: &mut Option<batch::Batch>) -> anyhow::Result<Option<Value>> {
-    let batch = batch::current(&app.db, &app.cfg).await?;
-    let now = rows::mark(&app.db).await?;
+async fn changes(site: &Site, known: &mut HashMap<i64, rows::Row>, mark: &mut String, last: &mut Option<batch::Batch>) -> anyhow::Result<Option<Value>> {
+    let batch = batch::current(&site.db, &site.cfg).await?;
+    let now = rows::mark(&site.db).await?;
     let (mut changed, mut gone) = (vec![], vec![]);
     if now.is_none() || now.as_deref() != Some(mark.as_str()) {
         *mark = now.unwrap_or_default();
-        let limits = rows::Limits::read(&app.db, &app.cfg).await?;
-        let mut all: HashMap<i64, rows::Row> = rows::all(&app.db, &app.cfg, &limits).await?.into_iter().map(|r| (r.id, r)).collect();
+        let limits = rows::Limits::read(&site.db, &site.cfg).await?;
+        let mut all: HashMap<i64, rows::Row> = rows::all(&site.db, &site.cfg, &limits).await?.into_iter().map(|r| (r.id, r)).collect();
         gone = known.keys().filter(|id| !all.contains_key(id)).copied().collect();
         known.retain(|id, _| all.contains_key(id));
         for (id, r) in all.drain() {

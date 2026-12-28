@@ -26,7 +26,8 @@ pub async fn connect(cfg: &Config, max: u32) -> Result<Pool> {
     // and TIMESTAMP columns (updated_at) convert through the session zone. With
     // +00:00 a UTC string written here read back in Laravel five hours early
     // (dev, 2026-12-19). The server's zone, as Laravel's, keeps them in step.
-    let opts = MySqlConnectOptions::from_str(&cfg.mysql_url()?)?.timezone(None);
+    // A connected site that sets a zone itself says so (jerkdolls: +00:00).
+    let opts = MySqlConnectOptions::from_str(&cfg.mysql_url()?)?.timezone(cfg.str("database.time_zone").map(str::to_string));
     MySqlPoolOptions::new()
         .max_connections(max)
         .acquire_timeout(Duration::from_secs(30))
@@ -166,6 +167,39 @@ pub async fn tag_search(db: &Pool, id: i64) -> Result<Option<TagSearch>> {
         research: Some(json_col(&r, "research")).filter(|v| !v.is_null()),
         chips: json_col(&r, "meta_tags").as_array().into_iter().flatten().filter_map(|t| crate::config::as_int(&t["id"])).collect(),
     }))
+}
+
+/// What "Regenerate meta" reads of a draft (pipeline::meta_again).
+pub struct MetaDraft {
+    pub status: String,
+    /// Waiting in a batch that has not started it yet.
+    pub queued: bool,
+    pub text: String,
+    pub chips: Value,
+}
+
+/// The newest text there is, trimmed as `save_meta` compares it.
+const TEXT: &str = "TRIM(COALESCE(NULLIF(d.final_text, ''), d.text_step1, ''))";
+const QUEUED: &str = "EXISTS (SELECT 1 FROM writer_run_items i JOIN writer_runs r ON r.id = i.run_id WHERE i.draft_id = d.id AND i.status = 'queued' AND r.status IN ('running', 'paused'))";
+
+pub async fn meta_draft(db: &Pool, id: i64) -> Result<Option<MetaDraft>> {
+    let sql = format!("SELECT d.status, {QUEUED} AS queued, {TEXT} AS body, d.meta_tags FROM description_drafts d WHERE d.id = ?");
+    let Some(r) = sqlx::query(AssertSqlSafe(sql)).bind(id).fetch_optional(db).await? else { return Ok(None) };
+    Ok(Some(MetaDraft { status: r.try_get("status")?, queued: int_col(&r, "queued")? == Some(1), text: r.try_get("body")?, chips: json_col(&r, "meta_tags") }))
+}
+
+/// A new title and description, only onto the text they describe. A draft held
+/// back for its meta alone becomes Ready once that is good. False: it changed.
+pub async fn save_meta(db: &Pool, id: i64, text: &str, title: &str, description: &str, unique: bool) -> Result<bool> {
+    let sql = format!(
+        "UPDATE description_drafts d SET d.meta_title = ?, d.meta_description = ?, d.meta_unique = ?,
+            d.finished_at = IF(? AND d.status = 'attention' AND d.attention_reason = 'meta', ?, d.finished_at),
+            d.status = IF(? AND d.status = 'attention' AND d.attention_reason = 'meta', 'ready', d.status),
+            d.attention_reason = IF(? AND d.attention_reason = 'meta', NULL, d.attention_reason), d.updated_at = ?
+         WHERE d.id = ? AND d.status NOT IN ('running', 'approved', 'translated') AND {TEXT} = BINARY ? AND NOT {QUEUED}"
+    );
+    let q = sqlx::query(AssertSqlSafe(sql)).bind(title).bind(description).bind(unique).bind(unique).bind(now_sql()).bind(unique).bind(unique).bind(now_sql());
+    Ok(q.bind(id).bind(text).execute(db).await?.rows_affected() > 0)
 }
 
 /// The columns a stage may write. A whitelist, because the names are put in

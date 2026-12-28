@@ -28,7 +28,7 @@
   }
 
   async function call(method, body) {
-    const res = await fetch("/api/phrasly", { method, headers: { "content-type": "application/json", "x-writer-page": "1" }, body: body && JSON.stringify(body) });
+    const res = await fetch("/api/phrasly", { method, headers: { "content-type": "application/json", "x-writer-page": "1", "x-writer-site": document.body.dataset.site }, body: body && JSON.stringify(body) });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(d.error || d.message || `Error ${res.status}`);
     return d;

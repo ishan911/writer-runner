@@ -7,6 +7,9 @@ this program runs it and writes the result to the same `description_drafts` row 
 The contract (Redis keys, command format, tables, config export) is owned by the Laravel repo:
 **`bsfg/spec/writer-runner.md`**. Read it before changing anything that crosses the seam.
 
+One process serves bsfg (the home site: login, keys, AI settings) and every site connected to it, each
+with its own database, Redis number and prompts. How to connect one: "Connecting a site" there.
+
 ## Layout
 
 | Path | What |
@@ -14,11 +17,12 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 | `src/main.rs` | CLI, queue loop, heartbeat, orphan requeue, graceful shutdown |
 | `src/pipeline.rs` | the stages and the chain (ports of the `Jobs\*` classes) |
 | `src/pipeline/tags.rs` | "Research deeper": one search for more tags, reported to Laravel |
+| `src/pipeline/meta_again.rs` | "Regenerate meta" for a connected site (bsfg does its own) |
 | `src/providers/` | OpenAI (chat + Responses research, streamed), Phrasly, AI detector; the retry rule |
 | `src/writer/` | ports of the PHP writer rules: prompts, text, guard, meta, phrases, settings |
 | `src/db.rs` | MySQL reads and writes, Eloquent behaviour reproduced (finished_at, Activity) |
 | `src/redis.rs` | command queue, heartbeat, LiveBuffer, ResultCache |
-| `src/web/` | the batch review page: login from Laravel's signed link (`auth.rs`), the rows (`rows.rs`), signed calls to Laravel (`laravel.rs`), a batch's start and progress (`batch.rs`), and the page itself (`app.html`, `app.css`, `app.js`, built into the binary) |
+| `src/web/` | the batch review page: login from Laravel's signed link (`auth.rs`), the rows (`rows.rs`), signed calls to Laravel (`laravel.rs`), a batch's start and progress (`batch.rs`), the sites it serves (`sites.rs`), and the page itself (`app.html`, `app.css`, `app.js`, built into the binary) |
 | `src/php.rs` | PHP functions whose exact output reaches a prompt (`json_encode`, `strip_tags`, …) |
 | `deploy/` | the systemd user unit, `install.sh`, which installs a release on the server, and the page's `htaccess` |
 | `.github/workflows/release.yml` | tests every push; a `v*` tag builds the static binary and publishes a release |
@@ -27,7 +31,7 @@ The contract (Redis keys, command format, tables, config export) is owned by the
 
 ```bash
 cargo test                       # unit tests, providers against a mock server, the page's login
-                                 # (tests/stop.rs and ownership.rs also need a database: see their top lines)
+                                 # (stop, ownership, live, sites and others also need a database: see tests/stop.rs, top lines)
 cargo run -- --site ~/domains/dev.bestfreesexgames.com          # the queue loop
 cargo run -- --site … --once 123 --stage 1 [--claim]           # one stage, then exit
 ```
@@ -80,6 +84,10 @@ Rust (refused while there is no heartbeat). Logs: `~/writer-runner/<site>.log`.
 **The web page**, per site: `WRITER_RUNNER_URL`, `WRITER_RUNNER_SECRET` and `WRITER_RUNNER_LISTEN` in the
 site's `.env`, its config export, then a restart; `deploy/htaccess` in the subdomain's document root as
 `.htaccess`, with that site's port. The log says `web page up`, or why not.
+
+**Another site on the same page:** its config file's path in the home site's `WRITER_RUNNER_SITES`, the home
+site's config export, then a restart. It has no unit of its own: `writer-runner@<site>` is for the home site
+only. The log says `writer-runner started site=…` for each; one that fails is tried again every minute.
 
 ## Rules
 

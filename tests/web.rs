@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use writer_runner::config::Config;
 use writer_runner::web::laravel::Laravel;
+use writer_runner::web::sites::{Site, Sites};
 use writer_runner::web::{App, auth, router};
 
 const SECRET: &str = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
@@ -30,7 +31,7 @@ fn page(secret: &str) -> Result<App, String> {
     let db = sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://x@127.0.0.1:1/x").unwrap();
     let cfg = Arc::new(config(secret));
     let laravel = Arc::new(Laravel::new(reqwest::Client::new(), &cfg));
-    App::new(cfg, db, laravel)
+    App::new(Arc::new(Sites::new(Site::home(cfg, db, laravel))))
 }
 
 fn app() -> axum::Router {
@@ -131,7 +132,7 @@ async fn the_tag_tab_takes_only_its_own_actions_and_an_object() {
     let user = writer_runner::web::auth::User { uid: 7, name: "A".into(), exp: 0 };
     let cookie = format!("{}={}", writer_runner::web::auth::COOKIE, writer_runner::web::auth::session(SECRET, &user, chrono::Utc::now().timestamp()));
     let post = async |uri: &str, body: &str| {
-        let req = Request::post(uri).header(header::COOKIE, &cookie).header("x-writer-page", "1").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+        let req = Request::post(uri).header(header::COOKIE, &cookie).header("x-writer-page", "1").header("x-writer-site", "dev.example.com").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
         app().oneshot(req).await.unwrap().status()
     };
     // A body that is not an object used to panic the handler (the nonce is added to it).

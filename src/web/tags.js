@@ -10,7 +10,8 @@
 
 (() => {
   const sel = $("siteSel"), note = $("siteNote");
-  let sites = [], current = sel.value;
+  const current = document.body.dataset.site;
+  let sites = [];
   const draw = () => {
     sel.innerHTML = sites.map((s) => `<option value="${esc(s.site)}"${s.connected ? "" : " disabled"}>${esc(s.site)}${s.connected ? "" : " (not connected yet)"}</option>`).join("")
       + '<option value="__add">Add a new site</option>';
@@ -18,7 +19,6 @@
   };
   api("/api/start").then((d) => {
     sites = d.sites || [];
-    current = (sites.find((s) => s.connected) || {}).site || current;
     draw();
   }).catch(() => {});
   const close = () => {
@@ -26,7 +26,15 @@
     sel.value = current;
   };
   sel.addEventListener("change", () => {
-    if (sel.value !== "__add") return;
+    if (sel.value !== "__add") {
+      const to = sel.value;
+      if (to === current) return void ($("addRow").hidden = true);
+      // The page is loaded again, so nothing of two sites is ever on it at once.
+      // Set back first: with a prompt not saved the browser asks, and he may stay.
+      sel.value = current;
+      location.href = "/?site=" + encodeURIComponent(to);
+      return;
+    }
     $("addRow").hidden = false;
     note.textContent = "";
     note.className = "dim";
@@ -719,5 +727,5 @@ addEventListener("click", (e) => {
   if (!e.target.closest("#tDelete, #tRerun, #tBulkRerun, #tFrom")) disarm();
 });
 
-if (location.hash === "#tags") showTab(true);
+if (location.hash === "#tags" && !document.body.classList.contains("no-tags")) showTab(true);
 }

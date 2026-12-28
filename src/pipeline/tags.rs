@@ -25,7 +25,7 @@ pub async fn run(ctx: &Ctx, draft_id: i64) {
     };
     let path = format!("/api/writer-page/drafts/{draft_id}/found-tags");
     for n in 1..=TELLS {
-        match ctx.laravel.post(0, &path, found.clone()).await {
+        match ctx.laravel.report(&path, found.clone()).await {
             Ok(v) => return tracing::info!(draft = draft_id, suggested = %v["suggested"], "looked for more tags"),
             Err(e) => tracing::warn!(draft = draft_id, n, error = %format!("{e:#}"), "reporting the tags failed"),
         }

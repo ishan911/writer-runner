@@ -24,7 +24,7 @@ const ASK: Duration = Duration::from_secs(3);
 pub async fn fill(laravel: Arc<Laravel>, run: i64) {
     let mut failures = 0;
     loop {
-        match laravel.post(0, &format!("/api/writer-page/runs/{run}/start"), json!({})).await {
+        match laravel.report(&format!("/api/writer-page/runs/{run}/start"), json!({})).await {
             Ok(v) if v["remaining"].as_i64().unwrap_or(0) == 0 => return tracing::info!(run, "batch started"),
             Ok(_) => {
                 failures = 0;

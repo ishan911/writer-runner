@@ -1,15 +1,17 @@
-//! writer-runner: one process per site. Takes stage commands from Laravel
-//! over Redis and runs up to `runner.caps.stages` drafts at once.
+//! writer-runner: one process per home site, which also writes for the sites
+//! connected to it. Takes stage commands from each over Redis and runs up to its
+//! `runner.caps.stages` drafts at once.
 //!
 //!   writer-runner --site ~/domains/dev.bestfreesexgames.com
 //!   writer-runner --site … --once 123 --stage 1 [--claim]
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use writer_runner::config::Config;
 use writer_runner::pipeline::{Caps, Ctx};
@@ -18,6 +20,7 @@ use writer_runner::providers::openai::OpenAi;
 use writer_runner::providers::phrasly::Phrasly;
 use writer_runner::redis::{Command, Redis};
 use writer_runner::web::laravel::Laravel;
+use writer_runner::web::sites::{Site, Sites};
 use writer_runner::{db, pipeline, web};
 
 #[derive(Parser, Debug)]
@@ -63,20 +66,9 @@ async fn main() -> Result<()> {
         (None, None) => anyhow::bail!("pass --site <laravel base path> or --config <config.json>"),
     };
     let cfg = Arc::new(Config::load(&path)?);
-    let caps = Caps::from_config(&cfg);
-    let db_max = cfg.int("description_writer.runner.caps.db_connections", 20).max(2) as u32;
     let http = reqwest::Client::builder().user_agent(concat!("writer-runner/", env!("CARGO_PKG_VERSION"))).build()?;
-    let ctx = Arc::new(Ctx {
-        db: db::connect(&cfg, db_max).await?,
-        redis: Redis::connect(&cfg).await.context("connecting to Redis")?,
-        openai: OpenAi::new(http.clone(), &cfg),
-        phrasly: Phrasly::new(http.clone(), &cfg),
-        detector: Detector::new(http.clone(), &cfg),
-        laravel: Arc::new(Laravel::new(http, &cfg)),
-        stops: tokio::sync::watch::Sender::new(()),
-        caps,
-        cfg: cfg.clone(),
-    });
+    let laravel = Arc::new(Laravel::new(http.clone(), &cfg));
+    let ctx = open(cfg.clone(), Caps::from_config(&cfg), &http, laravel).await?;
 
     if let Some(draft) = args.once {
         if args.prompts {
@@ -90,37 +82,41 @@ async fn main() -> Result<()> {
         pipeline::run(&ctx, draft, args.stage, false, None, true).await;
         return Ok(());
     }
-    serve(ctx, args.listen).await
+    serve(ctx, http, args.listen).await
 }
 
-/// The queue loop: commands in, one task per command, until SIGTERM; then
-/// stop taking commands and let the stages in flight finish (their calls are
-/// paid for already). systemd's TimeoutStopSec covers the longest stage.
-async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
-    // Its own connection: BRPOPLPUSH blocks the connection it runs on, and the
-    // shared one carries every stage's live-buffer writes.
-    let queue = Redis::connect_blocking(&ctx.cfg).await?;
-    let orphans = requeue_orphans(&ctx, &queue).await?;
-    tracing::info!(orphans, version = env!("CARGO_PKG_VERSION"), "writer-runner started");
+async fn open(cfg: Arc<Config>, caps: Caps, http: &reqwest::Client, laravel: Arc<Laravel>) -> Result<Arc<Ctx>> {
+    let db_max = cfg.int("description_writer.runner.caps.db_connections", 20).max(2) as u32;
+    Ok(Arc::new(Ctx {
+        db: db::connect(&cfg, db_max).await?,
+        redis: Redis::connect(&cfg).await.context("connecting to Redis")?,
+        openai: OpenAi::new(http.clone(), &cfg),
+        phrasly: Phrasly::new(http.clone(), &cfg),
+        detector: Detector::new(http.clone(), &cfg),
+        laravel,
+        stops: watch::Sender::new(()),
+        caps,
+        cfg,
+    }))
+}
 
-    let in_flight = Arc::new(AtomicUsize::new(0));
-    let beat = {
-        let (redis, n) = (ctx.redis.clone(), in_flight.clone());
-        tokio::spawn(async move {
-            loop {
-                if let Err(e) = redis.heartbeat(n.load(Ordering::Relaxed)).await {
-                    tracing::warn!(error = %e, "heartbeat failed");
-                }
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-        })
-    };
+/// The page, and one queue loop per site, until SIGTERM. The home site's decides
+/// when the program ends in error; a connected site's trouble is its own.
+async fn serve(home: Arc<Ctx>, http: reqwest::Client, listen: Option<String>) -> Result<()> {
+    let (stop, stopped) = watch::channel(false);
+    tokio::spawn(async move {
+        shutdown().await;
+        stop.send_replace(true);
+        // Kept, or everyone who watches it would wake up again.
+        std::future::pending::<()>().await;
+    });
 
+    let sites = Arc::new(Sites::new(Site::home(home.cfg.clone(), home.db.clone(), home.laravel.clone())));
     // Beside the queue, never in its way: a page that cannot start (no secret,
     // port taken) is logged and the stages run on. It answers until the process
     // ends, so the page also works while a restart waits for stages in flight.
-    match web::App::new(ctx.cfg.clone(), ctx.db.clone(), ctx.laravel.clone()) {
-        Ok(app) => match listen.as_deref().or(ctx.cfg.str("description_writer.runner.listen")) {
+    match web::App::new(sites.clone()) {
+        Ok(app) => match listen.as_deref().or(home.cfg.str("description_writer.runner.listen")) {
             Some(addr) => {
                 let addr = addr.to_string();
                 tokio::spawn(async move {
@@ -134,17 +130,78 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
         Err(why) => tracing::info!("web page off: {why}"),
     }
 
-    if let Err(e) = web::batch::resume(&ctx.db, ctx.laravel.clone()).await {
-        tracing::error!(error = %format!("{e:#}"), "looking for unfinished batches failed");
+    let mut others = JoinSet::new();
+    for path in home.cfg.sites() {
+        others.spawn(keep(path, home.clone(), http.clone(), sites.clone(), stopped.clone()));
     }
+    work(home, &sites.home, stopped).await?;
+    while others.join_next().await.is_some() {}
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// How long a connected site that is away, or set up wrong, is left alone.
+const AGAIN: Duration = Duration::from_secs(60);
+
+/// A connected site, for as long as the program runs. Its file is read again on
+/// each try, so correcting it needs no restart, which would hold up the others.
+async fn keep(path: PathBuf, home: Arc<Ctx>, http: reqwest::Client, sites: Arc<Sites>, mut stop: watch::Receiver<bool>) {
+    loop {
+        if let Err(e) = connected(&path, &home, &http, &sites, stop.clone()).await {
+            tracing::error!(file = %path.display(), error = %format!("{e:#}"), "a connected site is not running, trying again in a minute");
+        }
+        if *stop.borrow() {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(AGAIN) => {}
+            _ = stop.wait_for(|s| *s) => return,
+        }
+    }
+}
+
+async fn connected(path: &Path, home: &Arc<Ctx>, http: &reqwest::Client, sites: &Sites, stop: watch::Receiver<bool>) -> Result<()> {
+    let cfg = Arc::new(Config::connected(path, &home.cfg)?);
+    let laravel = Arc::new(Laravel::connected(http.clone(), &cfg, home.laravel.clone()));
+    let ctx = open(cfg.clone(), Caps::beside(&cfg, &home.caps, &home.cfg), http, laravel).await?;
+    let site = Arc::new(Site::connected(ctx.clone()));
+    // Before its queue is touched: this is what finds two sites on one queue.
+    sites.connect(site.clone()).map_err(anyhow::Error::msg)?;
+    let done = work(ctx, &site, stop).await;
+    sites.disconnect(&site.name);
+    done
+}
+
+/// One site's queue loop: commands in, one task per command, until told to stop;
+/// then no new commands, and the stages in flight finish (their calls are paid
+/// for already). systemd's TimeoutStopSec covers the longest stage.
+async fn work(ctx: Arc<Ctx>, site: &Site, mut stop: watch::Receiver<bool>) -> Result<()> {
+    // Its own connection: BRPOPLPUSH blocks the connection it runs on, and the
+    // shared one carries every stage's live-buffer writes.
+    let queue = Redis::connect_blocking(&ctx.cfg).await?;
+    let orphans = requeue_orphans(&ctx, &queue).await?;
+    tracing::info!(site = site.name, orphans, version = env!("CARGO_PKG_VERSION"), "writer-runner started");
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let beat = {
+        let (redis, n) = (ctx.redis.clone(), in_flight.clone());
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = redis.heartbeat(n.load(Ordering::Relaxed)).await {
+                    tracing::warn!(error = %e, "heartbeat failed");
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        })
+    };
+    site.resume().await;
 
     let mut tasks = JoinSet::new();
-    let mut stop = Box::pin(shutdown());
     loop {
         // Reap finished tasks so the set does not grow without bound.
         while tasks.try_join_next().is_some() {}
         let next = tokio::select! {
-            _ = &mut stop => break,
+            _ = stop.wait_for(|s| *s) => break,
             n = queue.next_command(Duration::from_secs(5)) => n,
         };
         let (raw, cmd) = match next {
@@ -239,10 +296,9 @@ async fn serve(ctx: Arc<Ctx>, listen: Option<String>) -> Result<()> {
         }
     }
 
-    tracing::info!(in_flight = in_flight.load(Ordering::Relaxed), "stopping: finishing the stages in flight");
+    tracing::info!(site = site.name, in_flight = in_flight.load(Ordering::Relaxed), "stopping: finishing the stages in flight");
     while tasks.join_next().await.is_some() {}
     beat.abort();
-    tracing::info!("stopped");
     Ok(())
 }
 
