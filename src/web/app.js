@@ -841,14 +841,15 @@ const DO = {
   async approve(list) {
     list = list.filter(can.approve);
     const not = list.filter((r) => !r.clean);
-    const lines = [`${list.length === 1 ? "It goes" : "They go"} ${PUBLISHES ? "live on the site at once." : "to Game Approval. Nothing is published."}`];
+    const lines = [`${list.length === 1 ? "It goes" : "They go"} to Game Approval. Nothing is published.`];
     if (not.length) {
       lines.push(...not.slice(0, 8).map((r) => `${r.game}: ${why(r)}`));
       if (not.length > 8) lines.push(`and ${not.length - 8} more`);
     }
     const title = not.length ? (list.length === 1 ? "This text is not clean. Approve it anyway?" : `${not.length} of ${list.length} texts are not clean. Approve all anyway?`) : `Approve ${plural(list.length, "text", "texts")}?`;
-    // One clean text: one click, and Undo is right there.
-    if ((not.length || list.length > 1) && !(await ask(title, lines, not.length ? "Approve anyway" : "Approve"))) return;
+    // One clean text: one click, and Undo is right there. Never asked where Approve
+    // publishes (jerkdolls; owner, 2026-12-30), clean or not.
+    if (!PUBLISHES && (not.length || list.length > 1) && !(await ask(title, lines, not.length ? "Approve anyway" : "Approve"))) return;
     await send("approve", list, { anyway: not.length > 0 }, PUBLISHES ? "published" : "sent to Game Approval");
   },
   async undo(list) {
