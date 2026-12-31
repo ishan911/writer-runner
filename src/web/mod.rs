@@ -86,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/drafts/deeper", post(deeper))
         .route("/api/drafts/{id}/tag", post(tag))
         .route("/api/drafts/{id}/meta", post(regenerate_meta))
+        .route("/api/drafts/{id}/links", post(add_links))
         .route("/api/prompts", get(prompts).post(save_prompt))
         .route("/api/phrasly", get(phrasly).post(save_phrasly))
         .route("/api/sites", post(add_site))
@@ -276,7 +277,8 @@ async fn list(Extension(site): Extension<Arc<Site>>) -> Result<Json<Value>, Fail
     })))
 }
 
-/// The text, and Laravel's preview of its tag links. The text still shows when
+/// The text with its tag links: those added, or Laravel's preview (`linked` false;
+/// null from a site that cannot add them). The text still shows when
 /// Laravel does not answer.
 async fn draft_text(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Response, Failed> {
     let Some(words) = rows::words(&site.db, id.into()).await? else { return Ok(StatusCode::NOT_FOUND.into_response()) };
@@ -287,7 +289,7 @@ async fn draft_text(Extension(site): Extension<Arc<Site>>, Extension(user): Exte
             Value::Null
         }
     };
-    Ok(Json(json!({"draft": words, "html": preview["html"], "links": preview["links"]})).into_response())
+    Ok(Json(json!({"draft": words, "html": preview["html"], "links": preview["links"], "linked": preview["linked"]})).into_response())
 }
 
 async fn draft_screenshots(Extension(site): Extension<Arc<Site>>, Path(id): Path<u32>) -> Result<Json<Vec<rows::Shot>>, Failed> {
@@ -385,6 +387,11 @@ struct Tag {
 
 async fn tag(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>, Json(t): Json<Tag>) -> Result<Json<Value>, Failed> {
     Ok(Json(site.laravel.post(&user, &format!("/api/writer-page/drafts/{id}/tag"), json!({"tag": t.tag, "accept": t.accept})).await?))
+}
+
+/// "Add tag links" in the text's pop-up: kept on the draft, sent by Approve.
+async fn add_links(Extension(site): Extension<Arc<Site>>, Extension(user): Extension<User>, Path(id): Path<u32>) -> Result<Json<Value>, Failed> {
+    Ok(Json(site.laravel.post(&user, &format!("/api/writer-page/drafts/{id}/links"), json!({})).await?))
 }
 
 /// "Regenerate meta" in the Meta pop-up: Laravel's RegenerateMeta, one paid

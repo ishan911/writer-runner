@@ -153,7 +153,7 @@ async fn someone_who_is_no_admin_any_more_changes_nothing_on_a_connected_site() 
     let (app, a, b) = two().await;
     Mock::given(method("GET")).respond_with(ResponseTemplate::new(403)).mount(&a).await;
     let name = b.address().to_string();
-    for (uri, body) in [("/api/runs", json!({"count": 5})), ("/api/drafts/approve", json!({"drafts": [1]})), ("/api/drafts/1/meta", json!({}))] {
+    for (uri, body) in [("/api/runs", json!({"count": 5})), ("/api/drafts/approve", json!({"drafts": [1]})), ("/api/drafts/1/meta", json!({})), ("/api/drafts/1/links", json!({}))] {
         let (status, text, _) = ask(&app, Some(&name), uri, Some(body)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
         assert!(text.contains("Only an admin"), "{text}");

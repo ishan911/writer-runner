@@ -82,7 +82,8 @@ tr.detail td { white-space: normal; background: #fafafa; padding: 10px 14px 12px
 .links.off { color: #6b7280; font-weight: 500; }
 .text { line-height: 1.6; max-height: 300px; overflow: auto; }
 .text p { margin: 0 0 10px; }
-.text b { font-weight: 800; color: #1d4ed8; }
+/* A link, as the bsfg editor shows it. */
+.text b:not(.lk) { font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 330px; overflow: auto; }
 .grid img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; display: block; background: #e4e4e7; }
 dialog { width: min(760px, calc(100vw - 32px)); max-height: 88vh; border: 0; border-radius: 14px; padding: 20px 24px; box-shadow: 0 24px 60px rgba(0, 0, 0, .3); color: inherit; }

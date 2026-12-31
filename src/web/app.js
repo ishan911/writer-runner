@@ -275,7 +275,7 @@ function render() {
   $("sub").textContent = `${here.length} ${here.length === 1 ? "game" : "games"} ${where}${busy ? `, ${busy} still being written` : ""}.`;
 }
 
-// ---- the text, with the links "Add tag links" would make in bold ----------
+// ---- the text, with its tag links (added, or a preview) underlined ---------
 
 /** Laravel's HTML rebuilt from text nodes: a link becomes <b>, nothing else survives. */
 function textNodes(d) {
@@ -322,7 +322,7 @@ async function show(btn) {
     const d = await get(kind === "meta" ? "text" : kind, r.id);
     if (show.btn !== btn) return;
     if (kind === "text") {
-      place(btn, `<div class="head">${head}${linkCount(d)}</div>`, textNodes(d));
+      place(btn, `<div class="head">${head}${linkCount(d)}</div>`, textNodes(d), linkFoot(r, d, pinned === btn));
     } else if (kind === "meta") {
       // Hover to read them without opening View (owner, 2026-12-26). The
       // description's count is against the same limits the badge checks.
@@ -346,9 +346,19 @@ async function show(btn) {
   }
 }
 
-function place(btn, html, node) {
+/** "Add tag links", as under the bsfg editor. Only while Approve is still to come, and where the site can keep them. */
+function linkFoot(r, d, kept) {
+  if (!can.links(r) || typeof d.linked !== "boolean") return "";
+  const say = !kept ? "Click the word count to keep this open."
+    : d.linked ? "Links added. Approve sends them with the text."
+    : d.links ? "Preview only: Approve sends no links until you add them." : "Approve sends no links until you add them.";
+  return `<div class="meta-foot"><button class="btn sm" data-links="${r.id}"${kept ? "" : " disabled"}>Add tag links${d.linked ? " again" : ""}</button><span class="dim">${say}</span></div>`;
+}
+
+function place(btn, html, node, foot = "") {
   pop.innerHTML = html;
   if (node) pop.append(node);
+  pop.insertAdjacentHTML("beforeend", foot);
   pop.classList.add("show");
   tb.querySelectorAll("[data-pop].on").forEach((e) => e.classList.remove("on"));
   btn.classList.add("on");
@@ -431,9 +441,9 @@ tb.addEventListener("click", (e) => {
   if (b.dataset.pop) {
     if (pinned === b) return hide();
     // Already up from the hover: keep it. Otherwise (touch, keyboard) open it.
-    // Meta draws again once kept, as its Regenerate button works only then.
+    // Meta and the text draw again once kept, as their buttons work only then.
     pinned = b;
-    if (show.btn !== b || b.dataset.pop === "meta") show(b);
+    if (show.btn !== b || b.dataset.pop !== "screenshots") show(b);
   } else if (b.dataset.do === "view") {
     openView(rowOf(b));
   } else if (DO[b.dataset.do]) {
@@ -762,6 +772,7 @@ const can = {
   deeper: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
   undo: (r) => r.status === "sent" && r.can_undo,
   meta: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
+  links: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0 && r.deeper !== "running",
   delete: (r) => !isBusy(r) && r.deeper !== "running",
 };
 /** Few tags, and not looked for before: a second search finds the same. */
@@ -1098,4 +1109,21 @@ pop.addEventListener("click", async (e) => {
     pinned = badge;
     show(badge);
   } else hide();
+});
+
+// "Add tag links" in the text's pop-up: free, and shown at once.
+pop.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-links]");
+  if (!b || b.disabled) return;
+  const r = rows.find((x) => x.id === +b.dataset.links), badge = pinned;
+  b.disabled = true;
+  try {
+    const d = await api(`/api/drafts/${r.id}/links`, {});
+    cache.delete("text:" + r.id);
+    toast(d.added ? `${r.game}: ${plural(d.added, "tag link", "tag links")} added` : `${r.game}: no new tag links`, "ok");
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+  // Closed, or another one opened, while it was asked: leave that as it is.
+  if (badge && pinned === badge) show(badge);
 });
