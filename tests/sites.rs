@@ -303,26 +303,35 @@ async fn regenerates_the_meta_of_a_connected_site_with_its_own_prompt() {
     assert!(meta_again::run(&ctx, 4).await.unwrap_err().to_string().contains("no Meta title prompt of its own"));
 }
 
+/// What the review table reads.
+const ROWS: [&str; 9] = [
+    "CREATE TABLE games (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(255), engine_id BIGINT UNSIGNED, published_at TIMESTAMP NULL, deleted_at TIMESTAMP NULL, game_url VARCHAR(250) NOT NULL DEFAULT '/games/x/')",
+    "CREATE TABLE engines (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), slug VARCHAR(50), deleted_at TIMESTAMP NULL)",
+    "CREATE TABLE tags (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), deleted_at TIMESTAMP NULL)",
+    "CREATE TABLE game_tag (game_id BIGINT UNSIGNED, tag_id BIGINT UNSIGNED)",
+    "CREATE TABLE media (id BIGINT UNSIGNED PRIMARY KEY, model_type VARCHAR(255), model_id BIGINT UNSIGNED, collection_name VARCHAR(50), disk VARCHAR(50), file_name VARCHAR(255), generated_conversions LONGTEXT, order_column INT UNSIGNED NULL)",
+    "CREATE TABLE writer_runs (id BIGINT UNSIGNED PRIMARY KEY, source VARCHAR(20), kind VARCHAR(12) NULL, status VARCHAR(16))",
+    "CREATE TABLE writer_run_items (id BIGINT UNSIGNED PRIMARY KEY, run_id BIGINT UNSIGNED, draft_id BIGINT UNSIGNED, status VARCHAR(16), stage TINYINT UNSIGNED NULL)",
+    "CREATE TABLE description_writer_settings (`key` VARCHAR(255) PRIMARY KEY, `value` LONGTEXT NULL)",
+    "CREATE TABLE description_drafts (id BIGINT UNSIGNED PRIMARY KEY, game_id BIGINT UNSIGNED, status VARCHAR(20), stage_running TINYINT UNSIGNED NULL, step TINYINT UNSIGNED NOT NULL DEFAULT 3,
+        attention_reason VARCHAR(30) NULL, error TEXT NULL, activity LONGTEXT NULL, text_step1 LONGTEXT NULL, final_text LONGTEXT NULL, edited TINYINT(1) NOT NULL DEFAULT 0, before_approval LONGTEXT NULL,
+        ai_after TINYINT UNSIGNED NULL, ai_stale TINYINT(1) NOT NULL DEFAULT 0, ai_classes_after LONGTEXT NULL, rating_3 TINYINT UNSIGNED NULL, meta_title VARCHAR(255) NULL, meta_description TEXT NULL,
+        meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, tag_research LONGTEXT NULL, banned_hits LONGTEXT NULL, approved_at TIMESTAMP NULL, finished_at TIMESTAMP NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)",
+];
+
 #[tokio::test]
 async fn a_published_text_stays_for_a_week_only_where_approve_publishes() {
     let Some(s) = servers() else { return };
-    let db = database(&s, "wr_sites_rows", &[
-        "CREATE TABLE games (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(255), engine_id BIGINT UNSIGNED, published_at TIMESTAMP NULL, deleted_at TIMESTAMP NULL)",
-        "CREATE TABLE engines (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), slug VARCHAR(50), deleted_at TIMESTAMP NULL)",
-        "CREATE TABLE tags (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), deleted_at TIMESTAMP NULL)",
-        "CREATE TABLE game_tag (game_id BIGINT UNSIGNED, tag_id BIGINT UNSIGNED)",
-        "CREATE TABLE media (id BIGINT UNSIGNED PRIMARY KEY, model_type VARCHAR(255), model_id BIGINT UNSIGNED, collection_name VARCHAR(50), disk VARCHAR(50), file_name VARCHAR(255), generated_conversions LONGTEXT, order_column INT UNSIGNED NULL)",
-        "CREATE TABLE writer_runs (id BIGINT UNSIGNED PRIMARY KEY, source VARCHAR(20), kind VARCHAR(12) NULL, status VARCHAR(16))",
-        "CREATE TABLE writer_run_items (id BIGINT UNSIGNED PRIMARY KEY, run_id BIGINT UNSIGNED, draft_id BIGINT UNSIGNED, status VARCHAR(16), stage TINYINT UNSIGNED NULL)",
-        "CREATE TABLE description_writer_settings (`key` VARCHAR(255) PRIMARY KEY, `value` LONGTEXT NULL)",
-        "CREATE TABLE description_drafts (id BIGINT UNSIGNED PRIMARY KEY, game_id BIGINT UNSIGNED, status VARCHAR(20), stage_running TINYINT UNSIGNED NULL, step TINYINT UNSIGNED NOT NULL DEFAULT 3,
-            attention_reason VARCHAR(30) NULL, error TEXT NULL, activity LONGTEXT NULL, text_step1 LONGTEXT NULL, final_text LONGTEXT NULL, edited TINYINT(1) NOT NULL DEFAULT 0, before_approval LONGTEXT NULL,
-            ai_after TINYINT UNSIGNED NULL, ai_stale TINYINT(1) NOT NULL DEFAULT 0, ai_classes_after LONGTEXT NULL, rating_3 TINYINT UNSIGNED NULL, meta_title VARCHAR(255) NULL, meta_description TEXT NULL,
-            meta_unique TINYINT(1) NOT NULL DEFAULT 0, meta_tags LONGTEXT NULL, tag_research LONGTEXT NULL, banned_hits LONGTEXT NULL, approved_at TIMESTAMP NULL, finished_at TIMESTAMP NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)",
-        "INSERT INTO games VALUES (1, 'New', NULL, UTC_TIMESTAMP(), NULL), (2, 'Old', NULL, UTC_TIMESTAMP(), NULL), (3, 'Waiting', NULL, NULL, NULL), (4, 'Ready', NULL, NULL, NULL), (5, 'Deleted', NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+    let db = database(&s, "wr_sites_rows", &ROWS).await;
+    for sql in [
+        "CREATE TABLE game_holds (game_id BIGINT UNSIGNED, state VARCHAR(20))",
+        r"INSERT INTO media (id, model_type, model_id, collection_name, disk, file_name) VALUES (1, 'App\\Models\\Game', 4, 'images', 's3', 'a.jpg')",
+        "INSERT INTO games (id, name, engine_id, published_at, deleted_at) VALUES (1, 'New', NULL, UTC_TIMESTAMP(), NULL), (2, 'Old', NULL, UTC_TIMESTAMP(), NULL), (3, 'Waiting', NULL, NULL, NULL), (4, 'Ready', NULL, NULL, NULL), (5, 'Deleted', NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())",
         "INSERT INTO description_drafts (id, game_id, status, final_text, before_approval, approved_at) VALUES (1, 1, 'approved', 'x', '{}', UTC_TIMESTAMP()), (2, 2, 'approved', 'x', '{}', UTC_TIMESTAMP() - INTERVAL 8 DAY),
             (3, 3, 'approved', 'x', '{}', UTC_TIMESTAMP()), (4, 4, 'ready', 'x', NULL, NULL), (5, 5, 'approved', 'x', '{}', UTC_TIMESTAMP())",
-    ]).await;
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
     let home = home("https://home.example.com");
     let theirs = Config::beside(other("https://dolls.example.com"), Path::new("other"), &home).unwrap();
     let mut listed = vec![];
@@ -335,6 +344,42 @@ async fn a_published_text_stays_for_a_week_only_where_approve_publishes() {
     }
     assert_eq!(listed[0], [(1, "sent", "Published".to_string(), true), (3, "sent", "Approved, not live".into(), true), (4, "ready", "Ready to publish".into(), false)]);
     assert_eq!(listed[1], [(3, "sent", "Sent to game approval".to_string(), true), (4, "ready", "Ready to send".into(), false)]);
+}
+
+#[tokio::test]
+async fn a_text_whose_game_cannot_go_live_says_why_where_approve_publishes() {
+    let Some(s) = servers() else { return };
+    let db = database(&s, "wr_sites_blocked", &ROWS).await;
+    for sql in [
+        "CREATE TABLE game_holds (game_id BIGINT UNSIGNED, state VARCHAR(20))",
+        "INSERT INTO games (id, name, game_url) VALUES (1, 'Fine', '/g/1'), (2, 'No file', '/games2-pending/77'), (3, 'No cover', '/g/3'), (4, 'Held', '/g/4'), (5, 'Cleared', '/g/5'), (6, 'Attention', '/games2-pending/78'), (7, 'Running', '/games2-pending/79')",
+        r"INSERT INTO media (id, model_type, model_id, collection_name, disk, file_name) SELECT id, 'App\\Models\\Game', id, IF(id = 3, 'screenshots', 'images'), 's3', 'a.jpg' FROM games",
+        "INSERT INTO game_holds VALUES (4, 'kept'), (5, 'cleared')",
+        "INSERT INTO description_drafts (id, game_id, status, final_text, ai_after, rating_3, meta_title, meta_unique, meta_tags)
+            SELECT id, id, CASE id WHEN 6 THEN 'attention' WHEN 7 THEN 'running' ELSE 'ready' END, REPEAT('word ', 100), 0, 9, 'T', 1,
+                '[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"},{\"id\":3,\"name\":\"c\"},{\"id\":4,\"name\":\"d\"},{\"id\":5,\"name\":\"e\"},{\"id\":6,\"name\":\"f\"}]' FROM games",
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
+    let home = home("https://home.example.com");
+    let theirs = Config::beside(other("https://dolls.example.com"), Path::new("other"), &home).unwrap();
+    let mut all = rows::all(&db, &theirs, &rows::Limits::read(&db, &theirs).await.unwrap()).await.unwrap();
+    all.sort_by_key(|r| r.id);
+    let got: Vec<_> = all.iter().map(|r| (r.id, r.label.as_str(), r.blocked, r.clean)).collect();
+    let (file, cannot) = (Some("its game file is not copied yet"), "Can't publish yet");
+    assert_eq!(got[..5], [
+        (1, "Ready to publish", None, true),
+        (2, cannot, file, false),
+        (3, cannot, Some("it has no cover image"), false),
+        (4, cannot, Some("a report took this game off the site"), false),
+        (5, "Ready to publish", None, true),
+    ]);
+    assert_eq!((got[5].2, got[5].3, got[6].2), (file, false, None), "said once there is a text to approve");
+
+    // The home site's games go to its review, and it has no such table.
+    sqlx::query("DROP TABLE game_holds").execute(&db).await.unwrap();
+    let ours = rows::all(&db, &home, &rows::Limits::read(&db, &home).await.unwrap()).await.unwrap();
+    assert!(ours.iter().all(|r| r.blocked.is_none()));
 }
 
 /// The program itself, with one good connected site and one whose file is missing.

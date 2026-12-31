@@ -182,9 +182,10 @@ function row(r) {
   const words = r.words < limits.min_words ? "bad" : r.words < limits.words_ok ? "warm" : "";
   const quality = r.quality === null ? `<span class="dim">none</span>` : `<span class="pill ${r.quality >= 7 ? "good" : r.quality >= 4 ? "warm" : "bad"}">${r.quality}/10</span>`;
   const n = tags(r), wait = tagsPending(r), low = !wait && n < limits.min_tags;
-  const state = { ready: r.clean ? "good" : "info", sent: "good", running: "warm", attention: "bad" }[r.status] || "warm";
+  const state = { ready: r.clean ? "good" : r.blocked ? "warm" : "info", sent: "good", running: "warm", attention: "bad" }[r.status] || "warm";
   // Why a finished text is not under Clean, which nothing else on the row says in words.
-  const why = r.status === "ready" && r.problem ? `<div class="dim">${esc(r.problem)}</div>` : "";
+  const reason = r.blocked || (r.status === "ready" && r.problem);
+  const why = reason ? `<div class="dim">${esc(reason)}</div>` : "";
   const tagLine = (name, count, cls, title) => `<button class="p ${cls}" data-do="tags" aria-expanded="${open.has(r.id)}" title="${title}"><span>${name}</span><span>${count}</span></button>`;
   const later = `<span class="dim">after research</span>`;
   const label = r.status === "running" ? `${esc(r.label)} <span class="pct" data-pct="${r.id}">${percent(r)}%</span>` : esc(r.label);
@@ -216,7 +217,7 @@ function buttons(r) {
   const off = isBusy(r) || r.deeper === "running" ? " disabled" : "";
   const main = r.status === "sent"
     ? `<button class="btn sm" data-do="undo"${r.can_undo ? "" : ' disabled title="Approved before Undo existed, so the old text was not kept"'}>Undo</button>`
-    : `<button class="btn sm go" data-do="approve"${can.approve(r) ? "" : " disabled"}>Approve</button><button class="btn sm re" data-do="regenerate"${off}>Regenerate</button>`;
+    : `<button class="btn sm go" data-do="approve"${can.approve(r) ? "" : " disabled"}${r.blocked ? ` title="Can't be published: ${esc(r.blocked)}"` : ""}>Approve</button><button class="btn sm re" data-do="regenerate"${off}>Regenerate</button>`;
   return `${main}<button class="btn sm" data-do="view">View</button><button class="bin" data-do="delete" title="Delete the text" aria-label="Delete the text of ${esc(r.game)}"${off}>${BIN}</button>`;
 }
 
@@ -756,7 +757,7 @@ let working = false; // one action at a time: its rows are about to change
 
 /** Which rows an action is for; Laravel has the last word. */
 const can = {
-  approve: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0 && r.deeper !== "running",
+  approve: (r) => (r.status === "ready" || r.status === "attention") && r.words > 0 && !r.blocked && r.deeper !== "running",
   regenerate: (r) => !isBusy(r) && r.status !== "sent" && r.deeper !== "running",
   deeper: (r) => !isBusy(r) && r.status !== "sent" && r.words > 0 && r.deeper !== "running",
   undo: (r) => r.status === "sent" && r.can_undo,

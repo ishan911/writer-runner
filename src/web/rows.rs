@@ -153,6 +153,9 @@ pub struct Row {
     pub clean: bool,
     pub flagged: bool,
     pub problem: Option<String>,
+    /// Why the game cannot go live, where Approve publishes. The site itself
+    /// has the last word; this is so that nobody has to press Approve to hear it.
+    pub blocked: Option<&'static str>,
     /// Someone changed the text by hand: worth saying before it is rewritten.
     pub edited: bool,
     /// Approved with a copy of what it replaced (bsfg `UndoApproval`). Laravel
@@ -201,6 +204,22 @@ const SHOWN: &str = "g.deleted_at IS NULL
 
 /// Where Approve publishes, a published text is still one to undo for a while.
 const JUST_PUBLISHED: &str = "d.status = 'approved' AND d.before_approval IS NOT NULL AND d.approved_at >= UTC_TIMESTAMP() - INTERVAL 7 DAY AND g.deleted_at IS NULL";
+
+/// What would make the site refuse to publish a game, by the name `blocked`
+/// knows it by: jerkdolls' `games.WhyNotLive` and `mayGoLive`, but for its
+/// blocked words, which it leaves out before anything is written. Only for a
+/// site where Approve publishes: the home site has no `game_holds`.
+const NOT_LIVE: &str = "CASE WHEN EXISTS(SELECT 1 FROM game_holds h WHERE h.game_id = g.id AND h.state <> 'cleared') THEN 'held'
+    WHEN g.game_url LIKE '/games2-pending/%' THEN 'file'
+    WHEN NOT EXISTS(SELECT 1 FROM media m WHERE m.model_type = 'App\\\\Models\\\\Game' AND m.model_id = g.id AND m.collection_name = 'images') THEN 'cover' END";
+
+fn blocked(by: &str) -> &'static str {
+    match by {
+        "held" => "a report took this game off the site",
+        "file" => "its game file is not copied yet",
+        _ => "it has no cover image",
+    }
+}
 
 /// Differs when a draft or a batch changed; None while something changed in
 /// the last seconds, as the times are whole seconds. Cheap, so a page left open
@@ -264,8 +283,9 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
     const LISTED: &str = crate::web::batch::LISTED;
     let publishes = cfg.publishes();
     let shown = if publishes { format!("(({SHOWN}) OR ({JUST_PUBLISHED}))") } else { SHOWN.to_string() };
+    let not_live = if publishes { NOT_LIVE } else { "NULL" };
     let sql = format!(
-        "SELECT d.id, d.game_id, g.published_at IS NOT NULL AS live, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
+        "SELECT d.id, d.game_id, CAST({not_live} AS CHAR) AS not_live, g.published_at IS NOT NULL AS live, d.status, d.stage_running, d.step, d.attention_reason, d.ai_after, d.ai_stale, d.ai_classes_after,
                 d.rating_3, d.edited, d.before_approval IS NOT NULL AS can_undo, d.meta_title, d.meta_description, d.meta_unique, d.meta_tags, d.tag_research, d.banned_hits,
                 COALESCE(NULLIF(d.final_text, ''), d.text_step1) AS body,
                 IF(d.meta_unique = 0, d.activity, NULL) AS notes,
@@ -280,7 +300,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
     );
     let mut rows = vec![];
     let lost_after = cfg.int("description_writer.page.tag_research_minutes", 60);
-    // Audited: `shown` is made of the constants above.
+    // Audited: `shown` and `not_live` are made of the constants above.
     for r in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await? {
         let game_id = int_col(&r, "game_id")?.unwrap_or(0);
         let mut status: String = r.try_get("status")?;
@@ -316,6 +336,8 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             (_, false) => "No title".to_string(),
             _ => meta_problem(&description, &json_col(&r, "notes"), l),
         };
+        let blocked = r.try_get::<Option<String>, _>("not_live")?.filter(|_| matches!(status.as_str(), "ready" | "attention")).map(|by| blocked(&by));
+        let problem = blocked.map(str::to_string).or_else(|| problem(&facts, l));
         rows.push(Row {
             id: int_col(&r, "id")?.unwrap_or(0),
             game_id,
@@ -327,6 +349,7 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             label: match r.try_get::<Option<String>, _>("error")? {
                 Some(e) if status == "attention" && e == CANCELLED => "Stopped part-way".into(),
                 Some(e) if status == "attention" && reason.as_deref() == Some("error") => why(&e).into(),
+                _ if blocked.is_some() && status == "ready" => "Can't publish yet".into(),
                 _ if publishes && status == "ready" => "Ready to publish".into(),
                 _ if publishes && status == "approved" => (if int_col(&r, "live")? == Some(1) { "Published" } else { "Approved, not live" }).into(),
                 _ => label(&status, stage, reason.as_deref(), facts.ai_after, &meta),
@@ -349,8 +372,9 @@ pub async fn all(db: &Pool, cfg: &crate::config::Config, l: &Limits) -> Result<V
             cover_full: covers.get(&game_id).map(|c| c.1.clone()),
             meta_ok,
             meta,
-            problem: problem(&facts, l),
-            clean: problem(&facts, l).is_none(),
+            clean: problem.is_none(),
+            problem,
+            blocked,
             flagged: flagged(&facts, l),
             edited: int_col(&r, "edited")?.unwrap_or(0) != 0,
             can_undo: int_col(&r, "can_undo")?.unwrap_or(0) != 0,
