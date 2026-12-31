@@ -1033,7 +1033,8 @@ for (const box of document.querySelectorAll(".prompt")) {
     text = saved.text;
     ed.contentEditable = "true";
     bold.disabled = false;
-    if (saved.copied_from) copied.set(key, saved.copied_from);
+    // The notice is on the games' tab; a tag prompt says it on its own box.
+    if (saved.copied_from && box.closest("#viewGame")) copied.set(key, saved.copied_from);
     else copied.delete(key);
     drawCopied();
     sync();

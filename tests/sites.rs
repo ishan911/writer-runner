@@ -199,8 +199,35 @@ async fn the_page_is_the_chosen_sites() {
     let start: Value = serde_json::from_str(&ask(&app, Some(&name), "/api/start", None).await.1).unwrap();
     assert_eq!(start["waiting"], 3);
     assert_eq!(start["sites"], json!([{"site": a.address().to_string(), "connected": true}, {"site": name, "connected": true}, {"site": "later.example.com", "connected": false}]));
-    // It has no Tag footer text yet.
+    // It does not say it has Tag footer text.
     assert_eq!(ask(&app, Some(&name), "/api/tags/rows", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_connected_site_with_tag_texts_gets_the_tab_and_its_own_calls() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    let home_cfg = Arc::new(home(&a.uri()));
+    let mut own = other(&b.uri());
+    own["page"]["features"] = json!(["publish", "tags"]);
+    let cfg = Arc::new(Config::beside(own, Path::new("other"), &home_cfg).unwrap());
+    let http = reqwest::Client::new();
+    let home_laravel = Arc::new(Laravel::new(http.clone(), &home_cfg));
+    let laravel = Arc::new(Laravel::connected(http, &cfg, home_laravel.clone()));
+    let sites = Sites::new(Site::home(home_cfg, no_db(), home_laravel));
+    sites.connect(Arc::new(Site { name: cfg.host(), cfg, db: no_db(), laravel, ctx: None })).unwrap();
+    let app = router(Arc::new(App::new(Arc::new(sites)).unwrap()));
+    let name = b.address().to_string();
+
+    let (_, page, _) = ask(&app, None, &format!("/?site={name}"), None).await;
+    assert!(page.contains("<body class=\"no-vote\""), "the tab is hidden");
+
+    answers(&a, "GET", "/api/writer-page/me", json!({"admin": true, "sites": []})).await;
+    answers(&b, "POST", "/api/writer-page/tags/rows", json!({"rows": []})).await;
+    answers(&b, "POST", "/api/writer-page/tags/3/regenerate", json!({"row": {"id": 3}})).await;
+    for (uri, body) in [("/api/tags/rows", json!({})), ("/api/tags/3/regenerate", json!({"from": "draft"}))] {
+        assert_eq!(ask(&app, Some(&name), uri, Some(body)).await.0, StatusCode::OK, "{uri}");
+    }
+    assert!(a.received_requests().await.unwrap().iter().all(|r| !r.url.path().contains("/tags/")), "the home site was asked for another's tags");
 }
 
 #[tokio::test]
