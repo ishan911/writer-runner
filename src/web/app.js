@@ -277,7 +277,17 @@ function render() {
 
 // ---- the text, with its tag links (added, or a preview) underlined ---------
 
-/** Laravel's HTML rebuilt from text nodes: a link becomes <b>, nothing else survives. */
+/** A tag link ("/harem") on the site this page writes for, or null: only http(s) goes into a link. */
+function tagUrl(href) {
+  try {
+    const u = new URL(href, document.body.dataset.url);
+    return /^https?:$/.test(u.protocol) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Laravel's HTML rebuilt from text nodes: only paragraphs and links survive. */
 function textNodes(d) {
   const box = document.createElement("div");
   box.className = "text";
@@ -289,8 +299,11 @@ function textNodes(d) {
     for (const n of from.childNodes) {
       if (n.nodeType === Node.TEXT_NODE) to.append(n.data);
       else if (n.nodeType === Node.ELEMENT_NODE) {
-        const tag = { A: "b", P: "p" }[n.tagName];
+        const url = n.tagName === "A" ? tagUrl(n.getAttribute("href")) : null;
+        const tag = url ? "a" : n.tagName === "P" ? "p" : null;
         const el = tag ? document.createElement(tag) : to;
+        // The address on hover; a click opens it beside this page.
+        if (url) Object.assign(el, { href: url, title: url, target: "_blank", rel: "noopener" });
         copy(n, el);
         if (tag) to.append(el);
       }

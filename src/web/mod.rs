@@ -242,6 +242,7 @@ async fn home(State(app): State<Arc<App>>, Extension(user): Extension<User>, Que
             .replace("{{game}}", &attr(&link("game")))
             .replace("{{draft}}", &attr(&link("draft")))
             .replace("{{site}}", &attr(&site.name))
+            .replace("{{url}}", &attr(site.url()))
             .replace("{{user}}", &text(&user.name)),
     )
     .into_response()

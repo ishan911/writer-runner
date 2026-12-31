@@ -181,7 +181,7 @@ async fn the_page_is_the_chosen_sites() {
     let name = b.address().to_string();
     let (status, page, csp) = ask(&app, None, &format!("/?site={name}"), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains(&format!("data-site=\"{name}\"")) && page.contains("no-tags no-vote") && page.contains("https://dolls.example.com/admin/games/{id}"), "{page}");
+    assert!(page.contains(&format!("data-site=\"{name}\" data-url=\"{}\"", b.uri())) && page.contains("no-tags no-vote") && page.contains("https://dolls.example.com/admin/games/{id}"), "{page}");
     assert!(page.contains("data-publish=\"1\"") && page.contains(">Published <b>") && !page.contains("to-approval") && !page.contains("Sent to game approval"));
     assert!(!page.contains("filament-admin/game-approval") && !page.contains("Writer settings</a>") && !page.contains("{{"));
     for from in ["https://home-cdn.example.com", "https://old.example.com", "https://new.example.com"] {
